@@ -336,44 +336,78 @@ The following files are saved in the `outputs/` directory:
 
 The saved model was reloaded successfully, and its predictions matched the original predictions.
 
-## Part C
+## Part C — Customer Segmentation, Spend Prediction and Revenue at Risk
 
-### Customer Segmentation and Analysis
+### 1. Customer Segmentation
 
-Part C uses K-Means clustering to group subscribers based on their behavior and characteristics.
+Applied K-means clustering using three standardized features:
+- Tenure months
+- Hours watched per week
+- Monthly recharge amount
 
-### Clustering Results
+Evaluated K values from 2 to 8 using inertia and silhouette scores. Selected **K = 3** based on the elbow pattern, silhouette results and business interpretation.
 
-- Selected number of clusters: 3.
-- Silhouette score: 0.346.
-- A new subscriber with features `(4, 15, 520)` was assigned to Segment 2 – At-Risk.
+| Segment | Subscribers | Average Recharge | Churn Rate |
+|---|---:|---:|---:|
+| Premium | 651 | ₹872.60 | 11.1% |
+| Regular | 717 | ₹404.24 | 16.0% |
+| At-Risk | 1,032 | ₹464.75 | 31.7% |
 
-The analysis also included customer segment profiling and correlation analysis to understand subscriber behavior.
+Recommended actions:
+- Premium: Offer loyalty benefits and premium add-ons.
+- Regular: Maintain engagement through regular communication.
+- At-Risk: Prioritize retention calls and suitable offers.
 
-### Regression Analysis
+A new subscriber with tenure 4 months, 15 viewing hours and ₹520 recharge was assigned to the At-Risk segment. Manual Euclidean distance calculation agreed with the K-means prediction.
 
-| Model | R² Score |
-|---|---:|
-| Linear Regression | 0.992997 |
-| Ridge Regression | 0.993151 |
-| Lasso Regression | 0.993086 |
+### 2. Correlation Analysis
 
-Ridge Regression achieved the highest R² score among the three tested models.
+Identified five feature pairs with absolute correlation above 0.90. The strongest correlation was between viewing hours and HD viewing hours (0.979).
 
-The stability comparison showed:
+### 3. Spend Prediction
 
-- Linear Regression standard deviation: 1.9865.
-- Ridge Regression with alpha 10 standard deviation: 1.2166.
+Used only non-churned subscribers and exactly seven required features. Split the data into 1,508 training rows and 378 testing rows.
 
-Ridge Regression showed better stability in this comparison.
+Compared Linear Regression, Ridge and Lasso using StandardScaler pipelines. Ridge and Lasso alpha values were selected through five-fold GridSearchCV.
 
-Other activities included:
+| Model | Best Alpha | CV R² | Test R² | MAE | RMSE |
+|---|---:|---:|---:|---:|---:|
+| Linear Regression | — | 0.994115 | 0.992995 | 20.157 | 24.701 |
+| Ridge | 0.01 | 0.994115 | 0.992995 | 20.156 | 24.701 |
+| Lasso | 0.1 | 0.994121 | 0.993025 | 20.113 | 24.649 |
 
-- Feature correlation analysis.
-- Customer segment profiling.
-- Revenue analysis.
-- Model stability comparison.
-- Identification of subscribers with revenue at risk.
+Lasso removed three redundant features: tenure months, hours watched per week and channels watched.
+
+### 4. Model Stability
+
+Compared coefficient stability using five 80% training samples.
+
+- Linear Regression population standard deviation: 1.9451
+- Ridge population standard deviation: 0.8955
+
+Ridge showed lower coefficient variation and better stability.
+
+### 5. Revenue at Risk
+
+Used the selected Ridge model to estimate next-cycle recharge for the 480 Part B test subscribers. Combined predicted recharge with churn probability to calculate revenue at risk.
+
+- Top 15 subscribers identified.
+- Total estimated revenue at risk: **₹8,716.53**
+- Actually churned among the top 15: **12 subscribers**.
+
+**Evaluation note:** These 480 subscribers belong to a test set whose actual churn outcomes are already known. This is an illustrative prioritization exercise, not a forward-looking evaluation.
+
+### Part C Output Files
+
+- `kmeans_scores.csv`
+- `segment_profile.csv`
+- `segments.csv`
+- `correlation_matrix.csv`
+- `regression_comparison.csv`
+- `lasso_coefficients.csv`
+- `stability_test.csv`
+- `retention_priority.csv`
+- `part_c_summary.json`
 
 ## Part D
 
