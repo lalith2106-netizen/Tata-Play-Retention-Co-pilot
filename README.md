@@ -2,24 +2,24 @@
 
 An AI/ML-based customer retention project that analyzes subscriber data, predicts churn risk, classifies customer support tickets, retrieves company policies, and generates personalized retention recommendations.
 
-## 1. Project Overview
+## Overview
 
-Customer churn is a major challenge for subscription-based businesses. This project uses machine learning and retrieval-based techniques to identify subscribers who may leave the service and recommend suitable retention actions.
+Customer churn is a major challenge for subscription-based businesses. This project combines machine learning, data analysis, ticket processing, and policy retrieval to identify subscribers who may leave a service and recommend suitable retention actions.
 
-The project includes:
+The project covers:
 
-- Customer data cleaning and preprocessing.
-- Churn prediction using machine learning.
+- Data cleaning and database preparation.
+- Churn prediction using Logistic Regression.
 - Customer segmentation using K-Means clustering.
 - Revenue-at-risk analysis.
-- Support ticket classification.
-- Structured ticket information extraction.
+- Support ticket classification using different prompting strategies.
+- Structured ticket information extraction with Pydantic.
 - Policy retrieval using ChromaDB.
 - Automated retention brief generation.
 
-## 2. Technologies Used
+### Technologies Used
 
-- Python
+- Python 3.12
 - Pandas and NumPy
 - Scikit-learn
 - Matplotlib
@@ -29,7 +29,7 @@ The project includes:
 - Joblib
 - VS Code
 
-## 3. Project Structure
+### Project Structure
 
 ```text
 Tata-Play-Retention-Co-pilot/
@@ -50,28 +50,98 @@ Tata-Play-Retention-Co-pilot/
 │   └── retention_briefs.jsonl
 │
 ├── sql/
+│   └── queries.sql
+│
 ├── src/
-│   └── part_d_copilot.py
+│   ├── part_a_data.py
+│   ├── part_b_churn.py
+│   ├── part_c_segmentation.py
+│   ├── part_d_copilot.py
+│   ├── llm_client.py
+│   └── copilot.py
 │
 ├── generate_data.py
 ├── mock_llm.py
 ├── requirements.txt
+├── .gitignore
 └── README.md
 ```
 
-## 4. Part A – Data Preparation and Database Design
+## Reproduce
 
-- Loaded and inspected the provided subscriber, recharge, and ticket datasets.
-- Cleaned and prepared the datasets.
+### Requirements
+
+- Python 3.12 or compatible Python version.
+- VS Code or another Python editor.
+- Git.
+- Required Python packages listed in `requirements.txt`.
+
+### Setup
+
+1. Open the project folder in VS Code.
+2. Open the terminal in the project root directory.
+3. Create a virtual environment:
+
+```powershell
+python -m venv .venv
+```
+
+4. Activate the environment:
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+5. Install the dependencies:
+
+```powershell
+pip install -r requirements.txt
+```
+
+### Run the Project
+
+Run the project stages in order so that the required datasets, database, and saved model are generated before Part D.
+
+```powershell
+python generate_data.py
+python src/part_a_data.py
+python src/part_b_churn.py
+python src/part_c_segmentation.py
+python src/part_d_copilot.py
+```
+
+The Part D workflow uses the supplied mock LLM by default. It does not require a live API key for the mock tests.
+
+## Part A
+
+### Data Preparation and Database Design
+
+Part A focuses on preparing the subscriber, recharge, and support ticket datasets for further analysis.
+
+Main activities:
+
+- Loaded and inspected the provided datasets.
+- Cleaned and prepared the data.
 - Handled missing values and data inconsistencies.
-- Created structured tables for analysis.
-- Stored the prepared data in an SQLite database.
+- Created structured database tables.
+- Stored the prepared data in SQLite.
+- Used SQL queries to retrieve and analyze subscriber and recharge information.
 
-**Database:** `outputs/tata_play.db`
+The database was saved at:
 
-## 5. Part B – Churn Prediction
+```text
+outputs/tata_play.db
+```
 
-A Logistic Regression model was developed to predict whether a subscriber is likely to leave the service.
+The database supports the later churn prediction, customer analysis, and retention workflows.
+
+## Part B
+
+### Churn Prediction
+
+Part B develops a machine learning model to predict whether a subscriber is likely to leave the service.
+
+A Logistic Regression model was trained using subscriber details, recharge history, payment information, and support activity.
 
 ### Model Evaluation
 
@@ -85,27 +155,33 @@ A Logistic Regression model was developed to predict whether a subscriber is lik
 | Decision threshold | 0.20 |
 | Validation business cost | ₹57,900 |
 
-The model uses subscriber details, recharge history, payment information, and support activity.
-
-A churn threshold of 0.20 was selected to identify more potentially churning customers.
+A decision threshold of 0.20 was selected to identify more potentially churning subscribers.
 
 ### Business Impact
 
-The project calculates revenue at risk using:
+Revenue at risk was calculated using:
 
-`Revenue at Risk = Churn Probability × Predicted Next Recharge`
+```text
+Revenue at Risk = Churn Probability × Predicted Next Recharge
+```
 
-This helps prioritize subscribers for retention activities.
+This calculation helps prioritize subscribers who may need retention support.
 
-## 6. Part C – Customer Segmentation and Analysis
+The trained model and evaluation outputs were saved in the `outputs/` directory.
 
-K-Means clustering was used to group subscribers based on their behavior.
+## Part C
+
+### Customer Segmentation and Analysis
+
+Part C uses K-Means clustering to group subscribers based on their behavior and characteristics.
 
 ### Clustering Results
 
-- Selected number of clusters: 3
-- Silhouette score: 0.346
-- A new subscriber with features (4, 15, 520) was assigned to Segment 2 – At-Risk.
+- Selected number of clusters: 3.
+- Silhouette score: 0.346.
+- A new subscriber with features `(4, 15, 520)` was assigned to Segment 2 – At-Risk.
+
+The analysis also included customer segment profiling and correlation analysis to understand subscriber behavior.
 
 ### Regression Analysis
 
@@ -115,21 +191,32 @@ K-Means clustering was used to group subscribers based on their behavior.
 | Ridge Regression | 0.993151 |
 | Lasso Regression | 0.993086 |
 
-Ridge Regression showed better stability than Linear Regression in the tested comparison.
+Ridge Regression achieved the highest R² score among the three tested models.
 
-The analysis also included:
-- Feature correlation.
+The stability comparison showed:
+
+- Linear Regression standard deviation: 1.9865.
+- Ridge Regression with alpha 10 standard deviation: 1.2166.
+
+Ridge Regression showed better stability in this comparison.
+
+Other activities included:
+
+- Feature correlation analysis.
 - Customer segment profiling.
 - Revenue analysis.
 - Model stability comparison.
+- Identification of subscribers with revenue at risk.
 
-## 7. Part D – Support Copilot
+## Part D
 
-Part D combines LLM-style support workflows, validation, document retrieval, and retention recommendations.
+### Support Copilot: Prompts, Validation, Retrieval and Retention Briefs
+
+Part D combines LLM-style support workflows, structured validation, policy retrieval, and retention recommendations.
 
 ### Step 1: Reliable LLM Client
 
-Implemented a reusable `call_llm()` function with:
+A reusable `call_llm()` function was implemented with:
 
 - Request headers and payload handling.
 - Error handling for HTTP 400, 401, and 404.
@@ -138,15 +225,29 @@ Implemented a reusable `call_llm()` function with:
 - Response truncation detection.
 - Mock and configurable live modes.
 
-**Test results:**
-- 30 successful requests.
-- 3 rate limits recovered.
-- 33 total mock API calls.
-- Correct handling of missing authorization and invalid URLs.
+The model configured in the client is:
+
+```text
+openai/gpt-4o-mini
+```
+
+Test results:
+
+| Test | Result |
+|---|---|
+| Successful requests | 30 |
+| Rate limits recovered | 3 |
+| Total mock API calls | 33 |
+| Missing authorization | HTTP 401 handled |
+| Incorrect URL | HTTP 404 handled |
+| Short response | Truncation detected |
+| Memory test | Passed |
 
 ### Step 2: Ticket Classification
 
-Three prompting strategies were tested on 146 readable support tickets.
+Three prompting strategies were tested using 146 readable support tickets.
+
+The few-shot prompt used 13 examples.
 
 | Prompt | Valid Labels | Correct Predictions | Accuracy |
 |---|---:|---:|---:|
@@ -156,11 +257,11 @@ Three prompting strategies were tested on 146 readable support tickets.
 
 Few-shot prompting achieved the highest classification accuracy.
 
-The few-shot prompt used 13 examples.
+The remaining classification errors mainly involved tickets mentioning multiple customer intentions.
 
 ### Step 3: Validated Ticket Extraction
 
-Pydantic was used to validate extracted ticket information.
+Pydantic was used to validate the extracted ticket information.
 
 The `TicketRecord` schema checks:
 
@@ -169,7 +270,9 @@ The `TicketRecord` schema checks:
 - Urgency level from 1 to 5.
 - Refund requirement.
 
-**Extraction results:**
+Invalid outputs were retried using validation error messages. Tickets that still failed validation were sent for manual review.
+
+Extraction results:
 
 | Result | Count |
 |---|---:|
@@ -179,8 +282,6 @@ The `TicketRecord` schema checks:
 | Valid after retry | 28 |
 | Manual review | 4 |
 | Rate limits recovered | 23 |
-
-Invalid outputs were retried using validation error messages. Tickets that still failed validation were sent for manual review.
 
 ### Step 4: Policy Assistant Using RAG
 
@@ -194,16 +295,17 @@ Five policy documents were processed:
 4. Retention offers policy.
 5. Technical support policy.
 
-The documents were divided into chunks using a chunk size of 400 characters and an overlap of 60 characters.
+The documents were divided into chunks using:
 
-**Retrieval configuration:**
+- Chunk size: 400 characters.
+- Overlap: 60 characters.
 - Vector database: ChromaDB.
 - Distance metric: Cosine distance.
 - Retrieved results: Top 3 chunks.
 - Rejection threshold: 0.32.
 - Total generated chunks: 14.
 
-**Retrieval evaluation:**
+### Retrieval Evaluation
 
 | Metric | Result |
 |---|---:|
@@ -213,13 +315,15 @@ The documents were divided into chunks using a chunk size of 400 characters and 
 | Expected facts found | 12 |
 | Unanswerable questions | 4 |
 
-The rejection threshold was selected between the lowest answerable similarity (0.334) and the highest unanswerable similarity (0.304).
+The rejection threshold was selected between the lowest answerable similarity score (0.334) and the highest unanswerable similarity score (0.304).
 
 For questions without sufficient policy information, the system returns:
 
-`I don't have enough information to answer that.`
+```text
+I don't have enough information to answer that.
+```
 
-This prevents unsupported policy answers.
+This helps prevent unsupported policy answers.
 
 ### Step 5: Retention Brief Generation
 
@@ -235,21 +339,24 @@ The system:
 6. Retrieves relevant retention policy information.
 7. Generates and validates a structured retention brief.
 
-**Risk band configuration:**
-- High: Probability greater than or equal to 0.70.
-- Medium: Probability greater than or equal to 0.40 and below 0.70.
-- Low: Probability below 0.40.
+### Risk Band Configuration
 
-**Retention offer rules:**
+| Risk Band | Probability |
+|---|---|
+| High | Greater than or equal to 0.70 |
+| Medium | Greater than or equal to 0.40 and below 0.70 |
+| Low | Below 0.40 |
 
-| Condition | Recommended action |
+### Retention Offer Rules
+
+| Condition | Recommended Action |
 |---|---|
 | High risk and 3 or more failed recharges | Auto-renew setup call and 7-day grace extension |
 | High risk, otherwise, with tenure of at least 12 months | 15% loyalty discount on the next three recharges |
 | Other High-risk subscribers | Free add-on pack for 2 months |
 | Medium or Low risk | No retention offer |
 
-**Final results:**
+### Retention Brief Results
 
 | Result | Count |
 |---|---:|
@@ -262,64 +369,9 @@ The system:
 
 All 15 retention briefs passed validation.
 
-## 8. Generated Output Files
+## Limitations and Next Steps
 
-| File | Purpose |
-|---|---|
-| `tata_play.db` | SQLite database |
-| `churn_model.joblib` | Saved churn prediction model |
-| `test_scores.csv` | Churn prediction results |
-| `retention_priority.csv` | Prioritized subscribers |
-| `ticket_classification.csv` | Ticket classification results |
-| `ticket_extractions.jsonl` | Validated ticket extraction results |
-| `rag_eval.csv` | Policy retrieval evaluation |
-| `retention_briefs.jsonl` | Generated retention recommendations |
-
-## 9. How to Run the Project
-
-### Step 1: Clone the repository
-
-```bash
-git clone https://github.com/lalith2106-netizen/Tata-Play-Retention-Co-pilot.git
-```
-
-### Step 2: Open the project
-
-```bash
-cd Tata-Play-Retention-Co-pilot
-```
-
-### Step 3: Create a virtual environment
-
-```bash
-python -m venv .venv
-```
-
-### Step 4: Activate the environment
-
-Windows PowerShell:
-
-```powershell
-.venv\Scripts\Activate.ps1
-```
-
-### Step 5: Install dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-### Step 6: Run the Part D workflow
-
-Make sure the required Part A, B, and C datasets, database, and saved model outputs have already been generated.
-
-```bash
-python src/part_d_copilot.py
-```
-
-The script runs the LLM client tests, ticket classification, extraction, policy retrieval, and retention brief generation.
-
-## 10. Limitations
+### Limitations
 
 1. **Synthetic dataset:** The project uses generated or supplied synthetic datasets. Real customer behavior may differ.
 
@@ -333,7 +385,7 @@ The script runs the LLM client tests, ticket classification, extraction, policy 
 
 6. **Risk band assumptions:** The 0.70 and 0.40 risk boundaries are chosen project rules and should be validated using real business data.
 
-## 11. Future Improvements
+### Next Steps
 
 - Train and evaluate models using real subscriber data.
 - Test additional machine learning algorithms.
@@ -344,17 +396,8 @@ The script runs the LLM client tests, ticket classification, extraction, policy 
 - Deploy the system as a web application.
 - Monitor model performance and update retention strategies regularly.
 
-## 12. Conclusion
-
-The Tata Play Retention Co-pilot demonstrates how machine learning, customer segmentation, ticket processing, document retrieval, and automated recommendations can work together in a customer retention workflow.
-
-The project identifies potentially churning subscribers, analyzes support requests, retrieves relevant company policies, and generates structured retention recommendations.
-
-It provides a foundation for developing smarter customer support and retention systems.
-
 ---
 
 **Project:** Tata Play Retention Co-pilot  
-**Repository:** https://github.com/lalith2106-netizen/Tata-Play-Retention-Co-pilot  
 **Language:** Python  
 **Domain:** Machine Learning, AI, Customer Analytics and Retention
