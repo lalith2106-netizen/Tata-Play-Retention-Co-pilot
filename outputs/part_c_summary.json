@@ -1,0 +1,10 @@
+{
+    "chosen_k": 3,
+    "premium_segment": 0,
+    "at_risk_segment": 2,
+    "regression_train_rows": 1508,
+    "regression_test_rows": 378,
+    "linear_hours_coefficient_std": 1.9865251231956251,
+    "ridge_hours_coefficient_std": 1.216604847539104,
+    "top_15_churned_count": 13
+}

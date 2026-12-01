@@ -1,0 +1,4 @@
+Model,Validation ROC-AUC
+Logistic Regression,0.8466798219448396
+Decision Tree,0.6968014317837639
+Random Forest,0.821531825065394

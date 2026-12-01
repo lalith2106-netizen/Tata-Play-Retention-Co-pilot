@@ -1,0 +1,3 @@
+model,validation_cost,threshold
+Logistic Regression,57900,0.2
+Random Forest,57900,0.3
