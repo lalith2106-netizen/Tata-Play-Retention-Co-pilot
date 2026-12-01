@@ -1,5 +1,5 @@
 {
-    "model": "Logistic Regression",
-    "threshold": 0.2,
-    "validation_cost": 57900
+    "model": "Random Forest",
+    "threshold": 0.3,
+    "validation_cost": 53100
 }

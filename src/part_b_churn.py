@@ -95,7 +95,6 @@ numeric_columns = [
     "sports_hours_per_week",
     "channels_watched",
     "support_calls_90d",
-    "closure_request_logged",
     "next_cycle_recharge_inr"
 ]
 
@@ -230,23 +229,24 @@ baseline.fit(X_train, y_train)
 
 baseline_predictions = baseline.predict(X_val)
 
-print("\nMajority baseline accuracy:",
-      round(accuracy_score(y_val, baseline_predictions), 4))
+print("\nMajority baseline:")
+print("Accuracy:", round(accuracy_score(y_val, baseline_predictions), 4))
+print("F1:", round(f1_score(y_val, baseline_predictions, zero_division=0), 4))
 
 # Logistic regression baseline
 
 logistic_baseline = create_pipeline(
-    LogisticRegression(max_iter=2000, random_state=42)
+    LogisticRegression(max_iter=1000, random_state=42)
 )
 
 logistic_baseline.fit(X_train, y_train)
+logistic_predictions = logistic_baseline.predict(X_val)
 
-print("Logistic regression validation F1:",
-      round(f1_score(
-          y_val,
-          logistic_baseline.predict(X_val),
-          zero_division=0
-      ), 4))
+print("\nLogistic Regression baseline:")
+print("Accuracy:", round(accuracy_score(y_val, logistic_predictions), 4))
+print("Precision:", round(precision_score(y_val, logistic_predictions, zero_division=0), 4))
+print("Recall:", round(recall_score(y_val, logistic_predictions, zero_division=0), 4))
+print("F1:", round(f1_score(y_val, logistic_predictions, zero_division=0), 4))
 
 # Decision tree depth experiment
 
@@ -294,25 +294,34 @@ unrestricted_tree = create_pipeline(
 
 unrestricted_tree.fit(X_train, y_train)
 
+tree_train_accuracy = accuracy_score(
+    y_train, unrestricted_tree.predict(X_train)
+)
+tree_val_f1 = f1_score(
+    y_val, unrestricted_tree.predict(X_val), zero_division=0
+)
+
+print("\nUnrestricted Decision Tree:")
+print("Training accuracy:", round(tree_train_accuracy, 4))
+print("Validation F1:", round(tree_val_f1, 4))
+
+
 default_forest = create_pipeline(
     RandomForestClassifier(random_state=42)
 )
 
 default_forest.fit(X_train, y_train)
 
-print("\nUnrestricted tree validation F1:",
-      round(f1_score(
-          y_val,
-          unrestricted_tree.predict(X_val),
-          zero_division=0
-      ), 4))
+forest_train_accuracy = accuracy_score(
+    y_train, default_forest.predict(X_train)
+)
+forest_val_f1 = f1_score(
+    y_val, default_forest.predict(X_val), zero_division=0
+)
 
-print("Default forest validation F1:",
-      round(f1_score(
-          y_val,
-          default_forest.predict(X_val),
-          zero_division=0
-      ), 4))
+print("\nDefault Random Forest:")
+print("Training accuracy:", round(forest_train_accuracy, 4))
+print("Validation F1:", round(forest_val_f1, 4))
 
 # Cross-validation
 
@@ -326,7 +335,7 @@ print("\nTuning logistic regression...")
 
 logistic_search = GridSearchCV(
     create_pipeline(
-        LogisticRegression(max_iter=2000, random_state=42)
+        LogisticRegression(max_iter=1000, random_state=42)
     ),
     {
         "classifier__C": [0.01, 0.1, 1, 10, 100]
@@ -340,7 +349,16 @@ logistic_search = GridSearchCV(
 logistic_search.fit(X_train, y_train)
 
 print("Logistic best parameters:", logistic_search.best_params_)
-print("Logistic CV F1:", round(logistic_search.best_score_, 4))
+print("Logistic CV F1 mean:", round(logistic_search.best_score_, 4))
+print(
+    "Logistic CV F1 std:",
+    round(
+        logistic_search.cv_results_["std_test_score"][
+            logistic_search.best_index_
+        ],
+        4
+    )
+)
 
 print("\nTuning random forest...")
 
@@ -353,9 +371,9 @@ forest_search = GridSearchCV(
         )
     ),
     {
-        "classifier__max_depth": [5, 8, 12],
-        "classifier__max_features": [3, 5, 7],
-        "classifier__min_samples_leaf": [1, 2, 4, 6, 8]
+    "classifier__n_estimators": [50, 100, 150],
+    "classifier__max_depth": [3, 4, 5, 6, 8],
+    "classifier__max_features": [3, 4, 5]
     },
     scoring="f1",
     cv=cv,
@@ -366,7 +384,16 @@ forest_search = GridSearchCV(
 forest_search.fit(X_train, y_train)
 
 print("Forest best parameters:", forest_search.best_params_)
-print("Forest CV F1:", round(forest_search.best_score_, 4))
+print("Forest CV F1 mean:", round(forest_search.best_score_, 4))
+print(
+    "Forest CV F1 std:",
+    round(
+        forest_search.cv_results_["std_test_score"][
+            forest_search.best_index_
+        ],
+        4
+    )
+)
 
 # Save cross-validation results
 
@@ -379,6 +406,39 @@ pd.DataFrame(forest_search.cv_results_).to_csv(
     OUTPUT_DIR / "forest_cv_results.csv",
     index=False
 )
+
+# Preprocessing diagnostics
+
+fitted_preprocessor = logistic_search.best_estimator_.named_steps["preprocessor"]
+
+numeric_preprocessor = fitted_preprocessor.named_transformers_["numeric"]
+
+numeric_imputer = numeric_preprocessor.named_steps["imputer"]
+numeric_scaler = numeric_preprocessor.named_steps["scaler"]
+
+feature_names = fitted_preprocessor.get_feature_names_out()
+
+age_index = numeric_columns.index("age")
+tenure_index = numeric_columns.index("tenure_months")
+
+age_median = numeric_imputer.statistics_[age_index]
+tenure_scaler_mean = numeric_scaler.mean_[tenure_index]
+
+transformed_train = fitted_preprocessor.transform(X_train)
+
+if hasattr(transformed_train, "toarray"):
+    transformed_values = transformed_train.toarray()
+else:
+    transformed_values = np.asarray(transformed_train)
+
+print("\nPREPROCESSING DIAGNOSTICS")
+print("Transformed feature count:", len(feature_names))
+print("Learned age median:", age_median)
+print("Scaler tenure mean:", tenure_scaler_mean)
+print("Full dataset tenure mean:", df["tenure_months"].mean())
+print("Missing values after transformation:",
+      np.isnan(transformed_values).sum())
+
 
 # Compare validation business cost
 
@@ -511,6 +571,16 @@ if leakage_columns:
         f1_score(y_val, leak_predictions, zero_division=0), 4
     ))
 
+    no_leak_predictions = default_forest.predict(X_val)
+
+    print("\nComparison without leakage:")
+    print("Accuracy:", round(
+        accuracy_score(y_val, no_leak_predictions), 4
+    ))
+    print("F1:", round(
+        f1_score(y_val, no_leak_predictions, zero_division=0), 4
+    ))
+
 # Explain random forest features
 
 forest_model = forest_search.best_estimator_
@@ -564,7 +634,77 @@ print(coefficient_table.head(3).to_string(index=False))
 print("\nLargest negative logistic coefficients:")
 print(coefficient_table.tail(3).to_string(index=False))
 
-# Test set is used only after model and threshold selection
+required_features = [
+    "support_calls_90d",
+    "tenure_months",
+    "n_failed_6m"
+]
+
+print("\nRequired logistic coefficient signs:")
+
+for feature in required_features:
+    matching = coefficient_table[
+        coefficient_table["feature"].str.endswith(feature)
+    ]
+
+    if not matching.empty:
+        print(matching.to_string(index=False))
+    else:
+        print(feature, "not found")
+
+# Test evaluation for both tuned models
+
+test_results = []
+
+for name, model in candidate_models.items():
+
+    threshold = float(
+        validation_table.loc[
+            validation_table["model"] == name,
+            "threshold"
+        ].iloc[0]
+    )
+
+    probabilities = model.predict_proba(X_test)[:, 1]
+    predictions = (probabilities >= threshold).astype(int)
+
+    tn, fp, fn, tp = confusion_matrix(
+        y_test, predictions, labels=[0, 1]
+    ).ravel()
+
+    cost = calculate_cost(y_test.to_numpy(), predictions)
+
+    test_results.append({
+        "model": name,
+        "threshold": threshold,
+        "TN": tn,
+        "FP": fp,
+        "FN": fn,
+        "TP": tp,
+        "precision": precision_score(
+            y_test, predictions, zero_division=0
+        ),
+        "recall": recall_score(
+            y_test, predictions, zero_division=0
+        ),
+        "F1": f1_score(
+            y_test, predictions, zero_division=0
+        ),
+        "business_cost": cost
+    })
+
+test_results_table = pd.DataFrame(test_results)
+
+test_results_table.to_csv(
+    OUTPUT_DIR / "test_model_comparison.csv",
+    index=False
+)
+
+print("\nTEST RESULTS FOR BOTH MODELS")
+print(test_results_table.to_string(index=False))
+
+
+# Final evaluation of selected model
 
 test_probabilities = best_model.predict_proba(X_test)[:, 1]
 
@@ -604,14 +744,20 @@ joblib.dump(best_model, model_path)
 
 reloaded_model = joblib.load(model_path)
 
+reloaded_probabilities = reloaded_model.predict_proba(X_test)[:, 1]
+
 reloaded_predictions = (
-    reloaded_model.predict_proba(X_test)[:, 1]
-)
+    reloaded_probabilities >= best_threshold
+).astype(int)
 
-print("\nReload prediction check:",
-      np.allclose(test_probabilities, reloaded_predictions))
+print("\nReload prediction check:")
+print("Probabilities match:",
+      np.allclose(test_probabilities, reloaded_probabilities))
+print("Class predictions match:",
+      np.array_equal(test_predictions, reloaded_predictions))
 
-# Save threshold
+
+# Save selected threshold
 
 with open(OUTPUT_DIR / "churn_threshold.json", "w") as file:
     json.dump({
@@ -620,13 +766,13 @@ with open(OUTPUT_DIR / "churn_threshold.json", "w") as file:
         "validation_cost": int(best_row["validation_cost"])
     }, file, indent=4)
 
+
 # Save test scores for Part C
 
 test_scores = pd.DataFrame({
     "subscriber_id": df.loc[X_test.index, "subscriber_id"].values,
-    "actual_churn": y_test.values,
     "churn_probability": test_probabilities,
-    "predicted_churn": test_predictions
+    "churned": y_test.values
 })
 
 test_scores.to_csv(
@@ -634,18 +780,20 @@ test_scores.to_csv(
     index=False
 )
 
-# Also save a compatibility copy
 
-test_scores.to_csv(
+# Save compatibility copy if Part C needs prediction columns
+
+churn_predictions = pd.DataFrame({
+    "subscriber_id": df.loc[X_test.index, "subscriber_id"].values,
+    "actual_churn": y_test.values,
+    "churn_probability": test_probabilities,
+    "predicted_churn": test_predictions
+})
+
+churn_predictions.to_csv(
     OUTPUT_DIR / "churn_predictions.csv",
     index=False
 )
 
 print("\nTest rows saved:", len(test_scores))
-
-print("\nCHECKLIST:")
-print("Cost requirement:", test_cost <= 74160)
-print("Recall requirement:", test_recall >= 0.55)
-print("F1 requirement:", test_f1 >= 0.50)
-
-print("\nPART B PIPELINE COMPLETED!")
+print("Test score columns:", test_scores.columns.tolist())

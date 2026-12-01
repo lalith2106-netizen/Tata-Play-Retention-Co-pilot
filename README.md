@@ -112,62 +112,229 @@ python src/part_d_copilot.py
 
 The Part D workflow uses the supplied mock LLM by default. It does not require a live API key for the mock tests.
 
-## Part A
+## Part A — Data Preparation and Database Design
 
-### Data Preparation and Database Design
+### 1. Data Audit
 
-Part A focuses on preparing the subscriber, recharge, and support ticket datasets for further analysis.
+Part A focuses on auditing, cleaning and storing subscriber, recharge and plan datasets.
 
-Main activities:
+**Subscribers dataset**
+- Original records: 2,415
+- Exact duplicate rows: 15
+- Distinct subscriber IDs: 2,400
+- Missing age values: 99
+- Missing payment mode values: 116
+- Missing next-cycle recharge values: 516
 
-- Loaded and inspected the provided datasets.
-- Cleaned and prepared the data.
-- Handled missing values and data inconsistencies.
-- Created structured database tables.
-- Stored the prepared data in SQLite.
-- Used SQL queries to retrieve and analyze subscriber and recharge information.
+**Recharges dataset**
+- Original records: 13,055
+- Exact duplicate rows: 60
+- Distinct recharge IDs: 12,995
+- Invalid amount formats: 366
+- Subscriber IDs not found in subscribers: 10
 
-The database was saved at:
+**Plans dataset**
+- Original records: 6
+- Exact duplicate rows: 0
 
-```text
-outputs/tata_play.db
-```
+### 2. Data Cleaning
 
-The database supports the later churn prediction, customer analysis, and retention workflows.
+The following cleaning operations were performed:
 
-## Part B
+- Removed exact duplicate subscriber and recharge records.
+- Standardized city names into seven cities: Mumbai, Delhi, Chennai, Bengaluru, Hyderabad, Pune and Kolkata.
+- Standardized auto-renew values into Yes and No.
+- Converted invalid ages outside the 10–100 range into missing values.
+- Removed recharge records belonging to unknown subscribers.
+- Converted recharge amounts into numeric values and rebuilt invalid amounts using the subscriber's monthly recharge value.
+- Converted recharge statuses into lowercase.
+- Converted recharge dates into datetime format.
+- Preserved genuine missing values instead of filling them with artificial values.
+- Copied the plans dataset without modification.
 
-### Churn Prediction
+### 3. Cleaned Dataset Results
 
-Part B develops a machine learning model to predict whether a subscriber is likely to leave the service.
-
-A Logistic Regression model was trained using subscriber details, recharge history, payment information, and support activity.
-
-### Model Evaluation
-
-| Metric | Result |
+| Dataset | Final records |
 |---|---:|
-| Accuracy | 76.46% |
-| Precision | 47.19% |
-| Recall | 81.55% |
-| F1 Score | 59.79% |
-| ROC-AUC | 0.86 |
-| Decision threshold | 0.20 |
-| Validation business cost | ₹57,900 |
+| Subscribers | 2,400 |
+| Recharges | 12,985 |
+| Plans | 6 |
 
-A decision threshold of 0.20 was selected to identify more potentially churning subscribers.
+**City distribution**
+
+| City | Subscribers |
+|---|---:|
+| Mumbai | 524 |
+| Delhi | 436 |
+| Chennai | 391 |
+| Bengaluru | 386 |
+| Hyderabad | 262 |
+| Pune | 245 |
+| Kolkata | 156 |
+
+**Auto-renew distribution**
+- No: 1,355
+- Yes: 1,045
+
+Remaining missing values:
+- Age: 104
+- Payment mode: 114
+
+Recharge status distribution:
+- Success: 11,442
+- Failed: 1,422
+- Pending: 121
+
+### 4. Database Design
+
+The cleaned datasets were stored in an SQLite database using Python's `sqlite3` library and Pandas `to_sql()` method.
+
+Database location:
+
+`data/tataplay.db`
+
+The database contains three tables:
+- subscribers
+- recharges
+- plans
+
+Cleaned CSV files were saved in `data/clean/`.
+
+### 5. SQL Analysis
+
+Four SQL queries were created in `sql/queries.sql` and executed against the SQLite database.
+
+**Q1. Successful Recharge Revenue by Plan**
+
+Used INNER JOIN to calculate total revenue, average recharge amount and distinct subscribers for each plan.
+
+| Plan | Revenue (INR) |
+|---|---:|
+| Premium | 1,471,199 |
+| Standard | 1,323,622 |
+| Standard HD | 1,283,471 |
+| Premium Plus | 1,262,398 |
+| Basic | 782,554 |
+| Basic Lite | 334,329 |
+
+**Q2. Subscribers Without Successful Recharges**
+
+Used LEFT JOIN to identify subscribers who never completed a successful recharge.
+
+Result: 76 subscribers.
+
+**Q3. City-wise Subscriber Spending Ranking**
+
+Used three SQL window functions:
+- RANK(): assigns the same rank to tied values and skips the next rank.
+- DENSE_RANK(): assigns the same rank to tied values without skipping ranks.
+- ROW_NUMBER(): assigns a unique row number, using subscriber ID to break ties.
+
+Result: 2,324 subscribers ranked.
+
+**Q4. Running Recharge Total**
+
+Used the SUM() window function to calculate the running total of successful recharges for subscriber TP00010.
+
+Result:
+- Successful recharges: 5
+- Amount per recharge: INR 498
+- Final running total: INR 2,490
+
+### 6. Outcome
+
+Part A established a cleaned and structured data foundation for the remaining project tasks, including churn prediction, customer segmentation, policy retrieval and retention recommendations.
+
+## Part B — Churn Prediction
+
+### Overview
+
+Part B develops a machine learning model to predict whether a subscriber is likely to leave Tata Play.
+
+The target variable is `churned`. The model uses subscriber details, recharge history, payment information, and customer support activity.
+
+### Data Preparation and Feature Engineering
+
+- Created recharge features using data up to March 31, 2026.
+- Generated successful recharge count, failed recharge count, and recharge recency.
+- Handled subscribers without recharge history.
+- Excluded `closure_request_logged` and `next_cycle_recharge_inr` to prevent data leakage.
+- Split the data into training (1,440), validation (480), and testing (480).
+
+### Model Development
+
+Two machine learning models were tuned:
+
+- Logistic Regression
+- Random Forest
+
+A preprocessing pipeline was used with median imputation and standard scaling for numerical features, and most-frequent imputation and one-hot encoding for categorical features.
+
+The transformed dataset contained 31 features. Model tuning used 5-fold Stratified Cross-Validation.
+
+### Model Selection
+
+Random Forest was selected based on validation business cost.
+
+| Model | Best CV F1 | Selected Threshold | Validation Cost |
+|---|---:|---:|---:|
+| Logistic Regression | 0.5073 | 0.20 | ₹56,400 |
+| Random Forest | 0.4385 | 0.30 | ₹53,100 |
+
+The Random Forest model was selected because it achieved the lower validation business cost.
+
+### Final Test Results
+
+| Metric | Random Forest Result |
+|---|---:|
+| Accuracy | 80.00% |
+| Precision | 52.48% |
+| Recall | 71.84% |
+| F1 Score | 60.66% |
+| ROC-AUC | 0.8656 |
+| Decision Threshold | 0.30 |
+| Test Business Cost | ₹54,900 |
+
+The model successfully passed the required test conditions:
+
+- Business cost below ₹74,160.
+- Recall above 0.55.
+- F1 score above 0.50.
+
+### Feature Importance
+
+The five most important Random Forest features included:
+
+1. Support calls in the last 90 days.
+2. Recharge recency.
+3. Subscriber tenure.
+4. Successful recharge count.
+5. HD viewing hours per week.
 
 ### Business Impact
 
-Revenue at risk was calculated using:
+The business cost considers:
 
-```text
-Revenue at Risk = Churn Probability × Predicted Next Recharge
-```
+- Missed churner: ₹1,200.
+- Unnecessary retention offer: ₹300.
 
-This calculation helps prioritize subscribers who may need retention support.
+This helps the retention team prioritize subscribers who are more likely to leave.
 
-The trained model and evaluation outputs were saved in the `outputs/` directory.
+### Saved Outputs
+
+The following files are saved in the `outputs/` directory:
+
+- `churn_model.joblib` — trained Random Forest pipeline.
+- `churn_threshold.json` — selected decision threshold.
+- `test_scores.csv` — test subscriber IDs, churn probabilities, and actual churn labels.
+- `test_model_comparison.csv` — test comparison of both models.
+- `validation_cost_results.csv` — validation threshold and cost results.
+- `forest_feature_importance.csv` — Random Forest feature importance.
+- `logistic_coefficients.csv` — Logistic Regression coefficients.
+- `logistic_cv_results.csv` — Logistic Regression tuning results.
+- `forest_cv_results.csv` — Random Forest tuning results.
+
+The saved model was reloaded successfully, and its predictions matched the original predictions.
 
 ## Part C
 
