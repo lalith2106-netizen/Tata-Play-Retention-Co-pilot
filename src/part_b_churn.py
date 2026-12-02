@@ -5,13 +5,13 @@ import joblib
 import json
 
 from pathlib import Path
-
+from feature_engineering import build_recharge_features
 from sklearn.model_selection import train_test_split, StratifiedKFold, GridSearchCV
 from sklearn.compose import ColumnTransformer
 from sklearn.preprocessing import StandardScaler, OneHotEncoder
 from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
-
+from feature_engineering import build_recharge_features
 from sklearn.linear_model import LogisticRegression
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
@@ -41,44 +41,11 @@ recharges = pd.read_csv(DATA_DIR / "recharges.csv")
 print("Subscribers:", df.shape)
 print("Recharges:", recharges.shape)
 
-# Create recharge features
-
-recharges["recharge_date"] = pd.to_datetime(
-    recharges["recharge_date"], errors="coerce"
+df = build_recharge_features(
+    df,
+    recharges,
+    CUTOFF_DATE
 )
-
-recharges["status"] = (
-    recharges["status"].astype(str).str.strip().str.lower()
-)
-
-start_date = pd.Timestamp("2025-10-01")
-
-recharges = recharges[
-    (recharges["recharge_date"] >= start_date) &
-    (recharges["recharge_date"] <= CUTOFF_DATE)
-].copy()
-
-successful = recharges[recharges["status"] == "success"]
-failed = recharges[recharges["status"] == "failed"]
-
-success_counts = successful.groupby("subscriber_id").size()
-failed_counts = failed.groupby("subscriber_id").size()
-
-last_success = successful.groupby("subscriber_id")[
-    "recharge_date"
-].max()
-
-df["n_success_6m"] = (
-    df["subscriber_id"].map(success_counts).fillna(0)
-)
-
-df["n_failed_6m"] = (
-    df["subscriber_id"].map(failed_counts).fillna(0)
-)
-
-df["recency_days"] = (
-    CUTOFF_DATE - df["subscriber_id"].map(last_success)
-).dt.days
 
 print("Subscribers without recharge recency:",
       df["recency_days"].isna().sum())

@@ -753,6 +753,9 @@ def rebuild_retention_features():
 
 def get_sql_subscriber_details(conn, subscriber_id):
 
+    cutoff_date = "2026-03-31"
+    start_date = "2025-10-01"
+
     subscriber = conn.execute(
         """
         SELECT tenure_months
@@ -767,30 +770,56 @@ def get_sql_subscriber_details(conn, subscriber_id):
             f"Subscriber {subscriber_id} not found in database."
         )
 
-    failed_count = conn.execute(
+    recharge_features = conn.execute(
         """
-        SELECT COUNT(*)
+        SELECT
+            SUM(
+                CASE WHEN LOWER(TRIM(status)) = 'success'
+                THEN 1 ELSE 0 END
+            ),
+            SUM(
+                CASE WHEN LOWER(TRIM(status)) = 'failed'
+                THEN 1 ELSE 0 END
+            ),
+            CAST(
+                julianday(?) -
+                julianday(
+                    MAX(
+                        CASE WHEN LOWER(TRIM(status)) = 'success'
+                        THEN DATE(recharge_date)
+                        END
+                    )
+                )
+                AS INTEGER
+            )
         FROM recharges
         WHERE subscriber_id = ?
-          AND LOWER(TRIM(status)) = 'failed'
           AND DATE(recharge_date) BETWEEN DATE(?) AND DATE(?)
         """,
-        (subscriber_id, "2025-10-01", "2026-03-31")
-    ).fetchone()[0]
+        (cutoff_date, subscriber_id, start_date, cutoff_date)
+    ).fetchone()
 
-    return int(float(subscriber[0])), int(failed_count)
+    success_count = int(recharge_features[0] or 0)
+    failed_count = int(recharge_features[1] or 0)
+    recency_days = recharge_features[2]
+
+    return (
+        int(float(subscriber[0])),
+        success_count,
+        failed_count,
+        recency_days
+    )
 
 
 def get_risk_band(probability):
 
-    if probability >= 0.70:
+    if probability >= 0.40:
         return "High"
 
-    if probability >= 0.40:
+    if probability >= 0.20:
         return "Medium"
 
     return "Low"
-
 
 def get_expected_action(risk_band, tenure, failed_count):
 
@@ -920,7 +949,18 @@ def run_retention_briefs(collection):
                     f"{subscriber_id} not found in clean subscriber data."
                 )
 
-            subscriber_X = X.loc[[subscriber_id]]
+            tenure, success_count, failed_count, recency_days = get_sql_subscriber_details(
+                conn, subscriber_id
+            )
+
+            subscriber_X = X.loc[[subscriber_id]].copy()
+
+            subscriber_X.loc[:, "tenure_months"] = tenure
+            subscriber_X.loc[:, "n_success_6m"] = success_count
+            subscriber_X.loc[:, "n_failed_6m"] = failed_count
+            subscriber_X.loc[:, "recency_days"] = (
+                np.nan if recency_days is None else recency_days
+            )
 
             probability = float(
                 model.predict_proba(subscriber_X)[0, 1]
@@ -939,7 +979,7 @@ def run_retention_briefs(collection):
                     f"saved={saved_probability:.6f}"
                 )
 
-            tenure, failed_count = get_sql_subscriber_details(
+            tenure, success_count, failed_count, recency_days = get_sql_subscriber_details(
                 conn, subscriber_id
             )
 

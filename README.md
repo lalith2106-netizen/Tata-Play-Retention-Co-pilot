@@ -413,18 +413,22 @@ Used the selected Ridge model to estimate next-cycle recharge for the 480 Part B
 
 ### Support Copilot: Prompts, Validation, Retrieval and Retention Briefs
 
-Part D combines LLM-style support workflows, structured validation, policy retrieval, and retention recommendations.
+Part D combines LLM-based support workflows, structured data validation, Retrieval-Augmented Generation (RAG), and machine-learning-based retention recommendations.
+
+The main objective is to build a support copilot that can classify customer tickets, extract structured information, answer policy questions, and generate personalized retention briefs.
 
 ### Step 1: Reliable LLM Client
 
-A reusable `call_llm()` function was implemented with:
+A reusable `call_llm()` function was implemented in `src/llm_client.py`.
+
+The function supports:
 
 - Request headers and payload handling.
-- Error handling for HTTP 400, 401, and 404.
-- Retry handling for HTTP 429.
-- Exponential backoff.
-- Response truncation detection.
-- Mock and configurable live modes.
+- HTTP error handling for 400, 401, and 404.
+- Retry handling for HTTP 429 rate limits.
+- Exponential backoff between retries.
+- Response truncation detection using the finish reason.
+- Mock and configurable live API modes.
 
 The model configured in the client is:
 
@@ -432,7 +436,9 @@ The model configured in the client is:
 openai/gpt-4o-mini
 ```
 
-Test results:
+The mock API is used by default. Live mode can be enabled using the `LLM_MODE=live` environment variable and a securely configured API key.
+
+**Test Results**
 
 | Test | Result |
 |---|---|
@@ -442,13 +448,24 @@ Test results:
 | Missing authorization | HTTP 401 handled |
 | Incorrect URL | HTTP 404 handled |
 | Short response | Truncation detected |
-| Memory test | Passed |
+| Memory without conversation history | Passed |
+| Memory with conversation history | Passed |
+
+The client successfully recovered from temporary rate limits and handled the tested API errors.
 
 ### Step 2: Ticket Classification
 
 Three prompting strategies were tested using 146 readable support tickets.
 
-The few-shot prompt used 13 examples.
+The classification system uses LangChain components:
+
+- `ChatPromptTemplate`
+- A custom LLM function
+- `StrOutputParser`
+
+The three strategies were weak prompting, zero-shot prompting, and few-shot prompting. The few-shot prompt used 13 examples.
+
+**Classification Results**
 
 | Prompt | Valid Labels | Correct Predictions | Accuracy |
 |---|---:|---:|---:|
@@ -456,24 +473,49 @@ The few-shot prompt used 13 examples.
 | Zero-shot prompt | 146/146 | 123/146 | 84.25% |
 | Few-shot prompt | 146/146 | 142/146 | 97.26% |
 
-Few-shot prompting achieved the highest classification accuracy.
+Few-shot prompting achieved the highest accuracy.
 
-The remaining classification errors mainly involved tickets mentioning multiple customer intentions.
+Four tickets were incorrectly classified. These errors mainly involved tickets containing multiple customer intentions, where the model had difficulty identifying the primary issue.
+
+The final classification results were saved in:
+
+```text
+outputs/ticket_classification.csv
+```
+
+The file contains:
+
+- `ticket_id`
+- `true_category`
+- `zero_shot`
+- `few_shot`
 
 ### Step 3: Validated Ticket Extraction
 
-Pydantic was used to validate the extracted ticket information.
+Pydantic was used to extract and validate structured information from support tickets.
 
-The `TicketRecord` schema checks:
+The `TicketRecord` schema contains:
 
-- Subscriber ID.
+- Subscriber ID (optional).
 - Ticket category.
 - Urgency level from 1 to 5.
-- Refund requirement.
+- Refund requirement (Boolean).
 
-Invalid outputs were retried using validation error messages. Tickets that still failed validation were sent for manual review.
+The allowed ticket categories are:
 
-Extraction results:
+- billing
+- signal
+- plan_change
+- cancellation
+- other
+
+A `PydanticOutputParser` was used to validate the LLM response.
+
+If the response failed validation, the system retried the extraction up to two additional times. Validation errors were included in the next prompt to help correct the output.
+
+Tickets that still failed validation were marked for manual review.
+
+**Extraction Results**
 
 | Result | Count |
 |---|---:|
@@ -484,9 +526,19 @@ Extraction results:
 | Manual review | 4 |
 | Rate limits recovered | 23 |
 
+The final extraction results were saved in:
+
+```text
+outputs/ticket_extractions.jsonl
+```
+
+The JSONL file stores the ticket ID, processing status, number of attempts, and validated record.
+
+In a real production system, tickets requiring manual review would be sent to a support employee for verification.
+
 ### Step 4: Policy Assistant Using RAG
 
-A Retrieval-Augmented Generation (RAG) system was developed using ChromaDB.
+A Retrieval-Augmented Generation (RAG) system was developed using ChromaDB and the Sentence Transformers embedding model.
 
 Five policy documents were processed:
 
@@ -496,29 +548,25 @@ Five policy documents were processed:
 4. Retention offers policy.
 5. Technical support policy.
 
-The documents were divided into chunks using:
+The documents were divided into overlapping, word-safe text chunks.
 
-- Chunk size: 400 characters.
-- Overlap: 60 characters.
-- Vector database: ChromaDB.
-- Distance metric: Cosine distance.
-- Retrieved results: Top 3 chunks.
-- Rejection threshold: 0.32.
-- Total generated chunks: 14.
+**RAG Configuration**
 
-### Retrieval Evaluation
+| Setting | Value |
+|---|---|
+| Chunk size | 400 characters |
+| Chunk overlap | 60 characters |
+| Embedding model | all-MiniLM-L6-v2 |
+| Vector database | ChromaDB |
+| Distance metric | Cosine distance |
+| Retrieved results | Top 3 chunks |
+| Rejection threshold | 0.32 |
 
-| Metric | Result |
-|---|---:|
-| Total questions | 16 |
-| Answerable questions | 12 |
-| Correct top-3 retrievals | 12 |
-| Expected facts found | 12 |
-| Unanswerable questions | 4 |
+Each chunk was stored with metadata containing its source policy filename and chunk index.
 
-The rejection threshold was selected between the lowest answerable similarity score (0.334) and the highest unanswerable similarity score (0.304).
+The system retrieves the most relevant policy chunks based on semantic similarity. These retrieved chunks are supplied to the LLM as context for answering customer questions.
 
-For questions without sufficient policy information, the system returns:
+If the available policy information is insufficient, the system returns:
 
 ```text
 I don't have enough information to answer that.
@@ -526,65 +574,151 @@ I don't have enough information to answer that.
 
 This helps prevent unsupported policy answers.
 
+### Retrieval Evaluation
+
+The RAG system was evaluated using 16 questions:
+
+- 12 answerable policy questions.
+- 4 questions outside the available policy documents.
+
+**Semantic Retrieval Results**
+
+| Metric | Result |
+|---|---:|
+| Total questions | 16 |
+| Answerable questions | 12 |
+| Correct top-1 retrievals | 11/12 |
+| Correct top-3 retrievals | 12/12 |
+| Expected facts found | 12/12 |
+| Unanswerable questions | 4 |
+
+One answerable question did not retrieve the expected policy as the first result. However, the correct policy was available within the top three results.
+
+**Keyword Baseline**
+
+The keyword-based retrieval baseline achieved 12/12 correct top-1 retrievals for the answerable questions.
+
+**Rejection Threshold Evaluation**
+
+The rejection threshold was set to 0.32.
+
+The lowest answerable similarity score in the policy answer tests was approximately 0.335, while the highest out-of-scope similarity score was approximately 0.327.
+
+This is a narrow separation, so the threshold requires further evaluation with more policy questions.
+
+The policy assistant was tested on questions about refunds, cancellation, plan changes, retention offers, and technical support. It also correctly returned fallback responses for questions outside the available policy information.
+
+Evaluation files:
+
+```text
+outputs/rag_eval.csv
+outputs/policy_rag_evaluation.csv
+```
+
 ### Step 5: Retention Brief Generation
 
 The final step generates personalized retention recommendations for 15 prioritized subscribers.
 
-The system:
+The main implementation is available in:
 
-1. Reads subscriber information and recharge history from SQLite.
-2. Rebuilds the required machine learning features.
-3. Loads the saved churn model.
-4. Verifies predicted churn probabilities.
-5. Assigns a risk band.
-6. Retrieves relevant retention policy information.
-7. Generates and validates a structured retention brief.
+```text
+src/copilot.py
+```
+
+The workflow performs the following operations:
+
+1. Reads subscriber and recharge information from the SQLite database.
+2. Retrieves subscriber tenure and six-month recharge features using SQL.
+3. Uses the shared feature engineering function from Part B.
+4. Loads the saved churn prediction model.
+5. Calculates churn probabilities.
+6. Checks the calculated probabilities against the saved Part B predictions.
+7. Assigns a risk band.
+8. Retrieves the subscriber's segment from the Part C output.
+9. Retrieves relevant retention policy information using RAG.
+10. Generates and validates a structured retention brief using Pydantic.
+
+The final brief contains:
+
+- Subscriber ID.
+- Risk band.
+- Segment.
+- Recommended action.
+- Policy source.
+
+The generated briefs are saved in:
+
+```text
+outputs/retention_briefs.jsonl
+```
 
 ### Risk Band Configuration
 
+The following thresholds are used to classify subscriber churn risk:
+
 | Risk Band | Probability |
 |---|---|
-| High | Greater than or equal to 0.70 |
-| Medium | Greater than or equal to 0.40 and below 0.70 |
-| Low | Below 0.40 |
+| High | Greater than or equal to 0.40 |
+| Medium | Greater than or equal to 0.20 and below 0.40 |
+| Low | Below 0.20 |
 
 ### Retention Offer Rules
 
+The retention recommendations follow the supplied retention policy.
+
 | Condition | Recommended Action |
 |---|---|
-| High risk and 3 or more failed recharges | Auto-renew setup call and 7-day grace extension |
-| High risk, otherwise, with tenure of at least 12 months | 15% loyalty discount on the next three recharges |
+| High risk and 3 or more failed recharges in six months | Auto-renew setup call and 7-day grace extension |
+| High risk, fewer than 3 failed recharges, and tenure of at least 12 months | 15% loyalty discount on the next three recharges |
 | Other High-risk subscribers | Free add-on pack for 2 months |
-| Medium or Low risk | No retention offer |
+| Medium or Low risk | No retention offer; continue monitoring |
+
+The failed-recharge condition takes priority over the tenure-based offer.
 
 ### Retention Brief Results
+
+The system processed all 15 prioritized subscribers.
+
+**Risk Band Results**
 
 | Result | Count |
 |---|---:|
 | Subscribers processed | 15 |
 | Valid briefs | 15 |
-| Auto-renew and grace extension | 4 |
-| Loyalty discount | 1 |
-| Free add-on pack | 7 |
-| No retention offer | 3 |
+| High risk | 14 |
+| Medium risk | 1 |
+| Low risk | 0 |
 
-All 15 retention briefs passed validation.
+**Recommended Action Results**
+
+| Recommended Action | Count |
+|---|---:|
+| Auto-renew setup and 7-day grace extension | 4 |
+| 15% loyalty discount | 4 |
+| Free add-on pack for 2 months | 6 |
+| No retention offer | 1 |
+
+All 15 generated retention briefs passed Pydantic validation.
+
+The system also verified that the calculated churn probabilities matched the saved Part B predictions within the configured tolerance.
 
 ## Limitations and Next Steps
 
 ### Limitations
 
-1. **Synthetic dataset:** The project uses generated or supplied synthetic datasets. Real customer behavior may differ.
+1. **Synthetic dataset:** The project uses supplied or generated synthetic data. Real customer behavior may differ.
 
-2. **Limited time period:** Churn features are calculated using a specific six-month recharge window and a fixed cutoff date.
+2. **Limited time period:** Recharge features are calculated using a fixed six-month period and a cutoff date of March 31, 2026.
 
 3. **Mock LLM:** The supplied mock LLM provides deterministic responses for testing. It does not represent the performance of a live language model.
 
-4. **Test-set prioritization:** The retention priority list is derived from test data and includes known outcome information. This is suitable for project evaluation but should not be treated as a production deployment workflow.
+4. **Test-set prioritization:** The retention priority list uses test-set subscribers whose actual churn outcomes are already known. This is suitable for project evaluation but is not a forward-looking production evaluation.
 
-5. **Retrieval threshold:** The rejection threshold of 0.32 has a relatively small margin between answerable and unanswerable evaluation scores.
+5. **Retrieval threshold:** The rejection threshold has a narrow separation between the lowest answerable and highest out-of-scope similarity scores. More evaluation data is needed.
 
-6. **Risk band assumptions:** The 0.70 and 0.40 risk boundaries are chosen project rules and should be validated using real business data.
+6. **Risk band assumptions:** The 0.40 and 0.20 risk boundaries are project-defined rules and should be validated using real business data.
+
+7. **Limited policy documents:** The RAG system can only answer questions supported by the five supplied policy documents.
 
 ### Next Steps
 
@@ -592,7 +726,8 @@ All 15 retention briefs passed validation.
 - Test additional machine learning algorithms.
 - Improve ticket classification using more examples.
 - Integrate a production LLM through a secure API.
-- Improve RAG retrieval with better chunking and reranking.
+- Improve RAG retrieval using better chunking and reranking techniques.
+- Evaluate the rejection threshold with a larger question dataset.
 - Build a dashboard to monitor churn and retention performance.
 - Deploy the system as a web application.
 - Monitor model performance and update retention strategies regularly.
@@ -601,4 +736,4 @@ All 15 retention briefs passed validation.
 
 **Project:** Tata Play Retention Co-pilot  
 **Language:** Python  
-**Domain:** Machine Learning, AI, Customer Analytics and Retention
+**Domain:** Machine Learning, Artificial Intelligence, Customer Analytics and Retention

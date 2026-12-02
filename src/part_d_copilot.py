@@ -9,8 +9,12 @@ import time
 import json
 from pathlib import Path
 from typing import Literal
-
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
 from pydantic import BaseModel, Field, ValidationError
+from langchain_core.output_parsers import StrOutputParser, PydanticOutputParser
+from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
+from feature_engineering import build_recharge_features
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
@@ -171,14 +175,13 @@ def test_llm_client():
     print("Total mock API calls: 33")
 
 
+
 # =====================================================
 # PART D STEP 2: TICKET CLASSIFICATION
 # =====================================================
 
 WEAK_PROMPT = """
-TICKET CLASSIFIER
-
-Read the customer ticket and identify its category.
+TICKET CLASSIFIER. Classify the ticket.
 """
 
 ZERO_SHOT_PROMPT = """
@@ -186,39 +189,67 @@ TICKET CLASSIFIER
 
 You are a customer support ticket classification assistant.
 
-Classify the given ticket into exactly one of these four labels:
+Classify the customer ticket into exactly one of these four labels:
 billing, signal, plan_change, cancellation.
 
-Reply only the label. Do not provide explanations.
+Reply with only the label.
+Do not create or use any new labels.
 """
 
 
 def build_few_shot_prompt(examples):
-    prompt = ZERO_SHOT_PROMPT + "\nHere are examples:\n"
+    """Build a few-shot classification prompt using 13 examples."""
+
+    examples_text = []
 
     for _, row in examples.iterrows():
-        prompt += f"Ticket: {row['text']}\n"
-        prompt += f"Label: {row['label']}\n"
+        examples_text.append(
+            f"Ticket: {row['text']}\nLabel: {row['label']}"
+        )
 
-    return prompt
+    return ZERO_SHOT_PROMPT + "\n\nExamples:\n" + "\n\n".join(examples_text)
 
 
-def classify_ticket(ticket_text, system_prompt):
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": ticket_text}
-    ]
+def prompt_value_to_llm(prompt_value):
+    """Convert LangChain messages into the format accepted by call_llm."""
+    role_mapping = {
+        "system": "system",
+        "human": "user",
+        "ai": "assistant"
+    }
 
-    return call_llm(messages).strip().lower()
+    messages = []
+
+    for message in prompt_value.to_messages():
+        messages.append({
+            "role": role_mapping[message.type],
+            "content": message.content
+        })
+
+    return call_llm(messages)
+
+
+def build_classifier_chain(system_prompt):
+    """Create a LangChain classification chain for one system prompt."""
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", system_prompt),
+        ("human", "{ticket_text}")
+    ])
+
+    return prompt | prompt_value_to_llm | StrOutputParser()
 
 
 def run_classification():
+    """Run weak, zero-shot and few-shot classification on readable tickets."""
     global RATE_LIMITS_RECOVERED
 
     print("\n========== PART D STEP 2: TICKET CLASSIFICATION ==========")
 
-    tickets = pd.read_csv(ROOT_DIR / "data/raw/tickets.csv")
-    examples = pd.read_csv(ROOT_DIR / "data/raw/few_shot_examples.csv")
+    tickets_path = ROOT_DIR / "data" / "raw" / "tickets.csv"
+    examples_path = ROOT_DIR / "data" / "raw" / "few_shot_examples.csv"
+
+    tickets = pd.read_csv(tickets_path)
+    examples = pd.read_csv(examples_path)
 
     tickets["text"] = tickets["text"].fillna("").astype(str)
 
@@ -227,9 +258,15 @@ def run_classification():
         & tickets["text"].str.strip().ne("...")
     ].copy()
 
-    print("Total tickets:", len(tickets))
-    print("Readable tickets:", len(readable))
-    print("Few-shot examples:", len(examples))
+    if len(readable) != 146:
+        raise ValueError(
+            f"Expected 146 readable tickets, found {len(readable)}."
+        )
+
+    if len(examples) != 13:
+        raise ValueError(
+            f"Expected 13 few-shot examples, found {len(examples)}."
+        )
 
     prompts = {
         "weak": WEAK_PROMPT,
@@ -237,59 +274,96 @@ def run_classification():
         "few_shot": build_few_shot_prompt(examples)
     }
 
-    results = []
+    predictions = {}
+    summaries = {}
 
-    for prompt_name, prompt in prompts.items():
+    for prompt_name, system_prompt in prompts.items():
 
         print(f"\nRunning {prompt_name.upper()} classification...")
 
         mock_llm.reset()
         RATE_LIMITS_RECOVERED = 0
 
-        predictions = []
+        chain = build_classifier_chain(system_prompt)
+        current_predictions = []
 
         for _, ticket in readable.iterrows():
-            predictions.append(
-                classify_ticket(ticket["text"], prompt)
-            )
-
-        for index, (_, ticket) in enumerate(readable.iterrows()):
-
-            prediction = predictions[index]
-
-            results.append({
-                "ticket_id": ticket["ticket_id"],
-                "subscriber_id": ticket["subscriber_id"],
-                "text": ticket["text"],
-                "true_category": ticket["true_category"],
-                "prompt_type": prompt_name,
-                "prediction": prediction,
-                "valid": prediction in LABELS,
-                "correct": prediction == ticket["true_category"]
+            prediction = chain.invoke({
+                "ticket_text": ticket["text"]
             })
 
-        current = pd.DataFrame(results)
-        current = current[current["prompt_type"] == prompt_name]
+            current_predictions.append(
+                prediction.strip().lower()
+            )
 
-        total = len(current)
-        valid_count = int(current["valid"].sum())
-        correct_count = int(current["correct"].sum())
+        predictions[prompt_name] = current_predictions
 
-        accuracy = correct_count / total * 100 if total else 0
+        total = len(readable)
 
-        print("\n", prompt_name.upper(), "RESULTS")
+        valid_count = sum(
+            prediction in LABELS
+            for prediction in current_predictions
+        )
+
+        correct_count = sum(
+            prediction == true_label
+            for prediction, true_label in zip(
+                current_predictions,
+                readable["true_category"]
+            )
+        )
+
+        accuracy = correct_count / total * 100
+
+        summaries[prompt_name] = {
+            "valid": valid_count,
+            "correct": correct_count,
+            "accuracy": accuracy,
+            "rate_limits": RATE_LIMITS_RECOVERED
+        }
+
         print("Valid labels:", valid_count, "/", total)
         print("Correct predictions:", correct_count, "/", total)
         print("Accuracy:", round(accuracy, 2), "%")
         print("Recovered rate limits:", RATE_LIMITS_RECOVERED)
 
-    output_path = ROOT_DIR / "outputs/ticket_classification.csv"
+    output = pd.DataFrame({
+        "ticket_id": readable["ticket_id"].values,
+        "true_category": readable["true_category"].values,
+        "zero_shot": predictions["zero_shot"],
+        "few_shot": predictions["few_shot"]
+    })
+
+    output_path = ROOT_DIR / "outputs" / "ticket_classification.csv"
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    pd.DataFrame(results).to_csv(output_path, index=False)
+    output.to_csv(output_path, index=False)
 
-    print("\nClassification completed.")
-    print("Saved file:", output_path)
+    wrong = output[
+        output["few_shot"] != output["true_category"]
+    ].copy()
+
+    print("\nFOUR FEW-SHOT CLASSIFICATION ERRORS")
+    print(
+        wrong[
+            ["ticket_id", "true_category", "few_shot"]
+        ].to_string(index=False)
+    )
+
+    print("\nCLASSIFICATION SUMMARY")
+    for name, result in summaries.items():
+        print(
+            name,
+            "valid =", result["valid"],
+            "correct =", result["correct"],
+            "accuracy =", round(result["accuracy"], 2),
+            "rate limits =", result["rate_limits"]
+        )
+
+    print("\nSaved:", output_path)
+
+    return summaries, wrong
+
 
 
 # =====================================================
@@ -297,7 +371,7 @@ def run_classification():
 # =====================================================
 
 class TicketRecord(BaseModel):
-    subscriber_id: str
+    subscriber_id: str | None = None
 
     category: Literal[
         "billing",
@@ -312,21 +386,32 @@ class TicketRecord(BaseModel):
     wants_refund: bool
 
 
-EXTRACTOR_PROMPT = """
+parser = PydanticOutputParser(
+    pydantic_object=TicketRecord
+)
+
+extractor_prompt = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        """
 TICKET EXTRACTOR
 
-Extract the following fields from the customer ticket:
+Extract these fields from the customer ticket:
 subscriber_id, category, urgency, wants_refund.
 
-Category must be exactly one of:
+Category must be one of:
 billing, signal, plan_change, cancellation, other.
 
 Urgency must be an integer from 1 to 5.
 wants_refund must be true or false.
 
-Return only a valid JSON object.
-Do not include explanations or markdown.
+{format_instructions}
 """
+    ),
+    ("human", "{ticket_text}")
+]).partial(
+    format_instructions=parser.get_format_instructions()
+)
 
 
 def validate_ticket(data):
@@ -351,43 +436,52 @@ def get_validation_message(error):
     return str(error)
 
 
-def extract_one_ticket(ticket_text, fallback_subscriber_id=None, max_retries=2):
+def extract_one_ticket(ticket_text, max_retries=2):
+    prompt_messages = extractor_prompt.format_messages(
+        ticket_text=ticket_text
+    )
 
     messages = [
-        {"role": "system", "content": EXTRACTOR_PROMPT},
-        {"role": "user", "content": ticket_text}
+        {
+            "role": "system",
+            "content": prompt_messages[0].content
+        },
+        {
+            "role": "user",
+            "content": prompt_messages[1].content
+        }
     ]
 
     for attempt in range(max_retries + 1):
-
         response = call_llm(messages, max_tokens=200)
 
         try:
-            data = json.loads(response)
+            record = parser.parse(response)
 
-            if not data.get("subscriber_id") and fallback_subscriber_id:
-                data["subscriber_id"] = fallback_subscriber_id
+            return {
+                "status": (
+                    "valid_first_attempt"
+                    if attempt == 0
+                    else "valid_after_retry"
+                ),
+                "attempts": attempt + 1,
+                "record": record.model_dump(),
+                "error": None
+            }
 
-            record, error = validate_ticket(data)
+        except Exception as error:
+            error_message = str(error)
 
-            if record:
-                return {
-                    "status": "valid_first_attempt" if attempt == 0 else "valid_after_retry",
-                    "attempts": attempt + 1,
-                    "record": record.model_dump(),
-                    "error": None
-                }
+            if attempt < max_retries:
+                messages.append({
+                    "role": "assistant",
+                    "content": response
+                })
 
-            error_message = get_validation_message(error)
-
-        except (json.JSONDecodeError, TypeError) as error:
-            error_message = f"Invalid JSON response: {error}"
-
-        if attempt < max_retries:
-            messages.append({
-                "role": "user",
-                "content": "VALIDATION ERROR: " + error_message
-            })
+                messages.append({
+                    "role": "user",
+                    "content": "VALIDATION ERROR: " + error_message
+                })
 
     return {
         "status": "manual_review",
@@ -423,19 +517,13 @@ def run_ticket_extraction():
 
     for index, (_, ticket) in enumerate(tickets.iterrows(), start=1):
 
-        result = extract_one_ticket(
-            ticket["text"],
-            fallback_subscriber_id=ticket["subscriber_id"]
-        )
+        result = extract_one_ticket(ticket["text"])
 
         output_record = {
-            "ticket_id": ticket["ticket_id"],
-            "subscriber_id_from_csv": ticket["subscriber_id"],
-            "text": ticket["text"],
-            "status": result["status"],
-            "attempts": result["attempts"],
-            "extracted": result["record"],
-            "error": result["error"]
+        "ticket_id": ticket["ticket_id"],
+        "status": result["status"],
+        "attempts": result["attempts"],
+        "record": result["record"]
         }
 
         results.append(output_record)
@@ -558,23 +646,63 @@ REJECTION_THRESHOLD = 0.32
 
 FALLBACK_RESPONSE = "I don't have enough information to answer that."
 
+POLICY_EVAL = [
+    ("How can a subscriber request account closure?", "cancellation_policy.txt"),
+    ("How many days to return the set top box after closure?", "cancellation_policy.txt"),
+    ("Can a closed account be reopened with the same subscriber ID?", "cancellation_policy.txt"),
 
-def chunk_text(text, chunk_size=400, overlap=60):
+    ("When does a plan downgrade take effect?", "plan_change_policy.txt"),
+    ("How much does an add-on pack cost per month?", "plan_change_policy.txt"),
+    ("What is the charge for an HD box swap on a non-Premium plan?", "plan_change_policy.txt"),
+
+    ("My recharge failed but money was deducted. When will I get it back?", "recharge_and_refund_policy.txt"),
+    ("Can a wrong-ID recharge be transferred?", "recharge_and_refund_policy.txt"),
+    ("How are duplicate recharges refunded?", "recharge_and_refund_policy.txt"),
+
+    ("What offer is available to a High risk subscriber with 15 months tenure?", "retention_offers_policy.txt"),
+    ("What happens when a High risk subscriber has three failed recharges?", "retention_offers_policy.txt"),
+
+    ("How quickly should a technician visit a Premium subscriber with signal problems?", "technical_support_policy.txt"),
+
+    ("Who won the latest cricket final?", None),
+    ("How do I prepare paneer butter masala?", None),
+    ("Does Tata Play provide a student discount?", None),
+    ("What are the international roaming charges?", None)
+]
+
+
+def chunk_text(text, size=400, overlap=60):
+    """Split policy text into overlapping word-safe chunks."""
 
     chunks = []
     start = 0
 
     while start < len(text):
+        end = min(start + size, len(text))
 
-        end = start + chunk_size
+        if end < len(text):
+            space_position = text.rfind(" ", start, end)
+
+            if space_position > start:
+                end = space_position
+
         chunk = text[start:end].strip()
 
         if chunk:
             chunks.append(chunk)
 
-        start += chunk_size - overlap
+        if end >= len(text):
+            break
+
+        next_start = end - overlap
+
+        while next_start < len(text) and text[next_start] != " ":
+            next_start += 1
+
+        start = next_start + 1
 
     return chunks
+
 
 
 def build_policy_collection():
@@ -588,9 +716,14 @@ def build_policy_collection():
     except Exception:
         pass
 
+    embedding_function = SentenceTransformerEmbeddingFunction(
+        model_name="all-MiniLM-L6-v2"
+    )
+
     collection = client.create_collection(
         name="tata_play_policies",
-        metadata={"hnsw:space": "cosine"}
+        metadata={"hnsw:space": "cosine"},
+        embedding_function=embedding_function
     )
 
     documents = []
@@ -602,6 +735,7 @@ def build_policy_collection():
         text = policy_file.read_text(encoding="utf-8")
         chunks = chunk_text(text)
 
+
         print(f"{policy_file.name}: {len(chunks)} chunks")
 
         for index, chunk in enumerate(chunks):
@@ -610,11 +744,11 @@ def build_policy_collection():
             ids.append(f"{policy_file.stem}_{index}")
 
             metadatas.append({
-                "source": policy_file.name
+                "source": policy_file.name,
+                "chunk_index": index
             })
 
     if documents:
-
         collection.add(
             documents=documents,
             ids=ids,
@@ -649,6 +783,101 @@ def retrieve_policy(collection, question, top_k=3):
 
     return retrieved
 
+def keyword_baseline(question):
+
+    import re
+    from mock_llm import STOP
+
+    question_words = set(re.findall(r"[a-z]+", question.lower()))
+    question_words -= STOP
+
+    scores = {}
+
+    for policy_file in sorted(POLICY_DIR.glob("*.txt")):
+
+        text = policy_file.read_text(encoding="utf-8").lower()
+        policy_words = set(re.findall(r"[a-z]+", text))
+        policy_words -= STOP
+
+        scores[policy_file.name] = len(
+            question_words.intersection(policy_words)
+        )
+
+    ranked = sorted(
+        scores.items(),
+        key=lambda item: (-item[1], item[0])
+    )
+
+    return ranked
+
+def run_rag_evaluation(collection):
+
+    print("\n========== RAG RETRIEVAL EVALUATION ==========")
+
+    semantic_top1 = 0
+    semantic_top3 = 0
+    keyword_top1 = 0
+
+    answerable_count = 0
+
+    for question, expected_file in POLICY_EVAL:
+
+        if expected_file is None:
+            continue
+
+        answerable_count += 1
+
+        semantic_results = retrieve_policy(
+            collection,
+            question,
+            top_k=3
+        )
+
+        semantic_sources = [
+            item["source"] for item in semantic_results
+        ]
+
+        keyword_results = keyword_baseline(question)
+
+        keyword_sources = [
+            item[0] for item in keyword_results
+        ]
+
+        if semantic_sources and semantic_sources[0] == expected_file:
+            semantic_top1 += 1
+
+        if expected_file in semantic_sources:
+            semantic_top3 += 1
+
+        if keyword_sources and keyword_sources[0] == expected_file:
+            keyword_top1 += 1
+
+        similarity = (
+            semantic_results[0]["similarity"]
+            if semantic_results else 0
+        )
+
+        print(
+            f"\nQuestion: {question}"
+            f"\nExpected: {expected_file}"
+            f"\nSemantic top-1: {semantic_sources[0] if semantic_sources else 'None'}"
+            f"\nKeyword top-1: {keyword_sources[0] if keyword_sources else 'None'}"
+            f"\nSimilarity: {similarity:.3f}"
+        )
+
+    print("\n========== FINAL SCORES ==========")
+
+    print(
+        f"Semantic top-1: {semantic_top1}/{answerable_count}"
+    )
+
+    print(
+        f"Semantic top-3: {semantic_top3}/{answerable_count}"
+    )
+
+    print(
+        f"Keyword top-1: {keyword_top1}/{answerable_count}"
+    )
 
 def test_policy_retrieval(collection):
 
@@ -746,6 +975,7 @@ def evaluate_policy_retrieval(collection):
     print("\nSaved:", output_path)
 
 
+
 def answer_policy_question(collection, question):
 
     retrieved = retrieve_policy(collection, question, top_k=3)
@@ -768,7 +998,8 @@ def answer_policy_question(collection, question):
         return FALLBACK_RESPONSE
 
     context = "\n\n".join(
-        item["text"] for item in retrieved
+        f"[{item['source']}]\n{item['text']}"
+        for item in retrieved
     )
 
     messages = [
@@ -776,10 +1007,14 @@ def answer_policy_question(collection, question):
             "role": "system",
             "content": (
                 "POLICY ASSISTANT\n"
-                "You are a Tata Play policy assistant.\n"
-                "Answer using only the supplied context.\n"
+                "Answer the user's question using only the supplied policy context.\n"
+                "Read all supplied context carefully before answering.\n"
+                "If an exact policy rule answers the question, state that rule clearly.\n"
+                "For failed online recharges where money was debited, "
+                "check the refund rule in the recharge policy.\n"
+                "Do not confuse online recharge refunds with cash recharge refunds.\n"
                 "Do not invent facts or use outside knowledge.\n"
-                "If the answer is missing, reply exactly: "
+                "If the answer is not present in the context, reply exactly: "
                 + FALLBACK_RESPONSE
             )
         },
@@ -800,23 +1035,100 @@ def answer_policy_question(collection, question):
 # IMPORTANT: This function must be at the top level.
 # It must NOT be indented inside answer_policy_question().
 
+
 def test_policy_answers(collection):
+
+    import csv
 
     print("\n========== POLICY ANSWER TESTS ==========")
 
-    questions = [
-        "My recharge failed but money was deducted. When will I get it back?",
-        "Can I get a refund for a cash recharge?",
-        "What is the company's office lunch menu?"
-    ]
+    output_rows = []
 
-    for question in questions:
+    for question, expected_file in POLICY_EVAL:
+
+        retrieved = retrieve_policy(
+            collection,
+            question,
+            top_k=3
+        )
+
+        top1_source = (
+            retrieved[0]["source"] if retrieved else ""
+        )
+
+        top1_similarity = (
+            round(retrieved[0]["similarity"], 3)
+            if retrieved else 0
+        )
+
+        retrieved_sources = [
+            item["source"] for item in retrieved
+        ]
+
+        hit_at_3 = (
+            expected_file in retrieved_sources
+            if expected_file else False
+        )
+
+        grounded_answer = answer_policy_question(
+            collection,
+            question
+        )
+
+        ungrounded_messages = [
+            {
+                "role": "system",
+                "content": "POLICY ASSISTANT. Answer the question."
+            },
+            {
+                "role": "user",
+                "content": question
+            }
+        ]
+
+        ungrounded_answer = call_llm(
+            ungrounded_messages,
+            max_tokens=200
+        ).strip()
+
+        output_rows.append({
+            "question": question,
+            "expected_file": expected_file or "",
+            "top1_source": top1_source,
+            "top1_similarity": top1_similarity,
+            "hit_at_3": hit_at_3,
+            "grounded_answer": grounded_answer,
+            "ungrounded_answer": ungrounded_answer
+        })
 
         print("\nQuestion:", question)
+        print("Expected:", expected_file)
+        print("Grounded:", grounded_answer)
+        print("Ungrounded:", ungrounded_answer)
 
-        answer = answer_policy_question(collection, question)
+    output_file = ROOT_DIR / "outputs" / "policy_rag_evaluation.csv"
 
-        print("Answer:", answer)
+    with open(output_file, "w", newline="", encoding="utf-8") as file:
+
+        writer = csv.DictWriter(
+            file,
+            fieldnames=[
+                "question",
+                "expected_file",
+                "top1_source",
+                "top1_similarity",
+                "hit_at_3",
+                "grounded_answer",
+                "ungrounded_answer"
+            ]
+        )
+
+        writer.writeheader()
+        writer.writerows(output_rows)
+
+    print("\nTotal questions:", len(output_rows))
+    print("Saved:", output_file)
+
 # =====================================================
 # PART D STEP 5: RETENTION BRIEFS
 # =====================================================
@@ -824,52 +1136,23 @@ def test_policy_answers(collection):
 class RetentionBrief(BaseModel):
     subscriber_id: str
     risk_band: Literal["High", "Medium", "Low"]
+    segment: str
     recommended_action: str
     policy_source: str
+
 
 def rebuild_retention_features():
 
     data_dir = ROOT_DIR / "data" / "clean"
+
     df = pd.read_csv(data_dir / "subscribers.csv")
     recharges = pd.read_csv(data_dir / "recharges.csv")
 
-    cutoff_date = pd.Timestamp("2026-03-31")
-    start_date = pd.Timestamp("2025-10-01")
-
-    recharges["recharge_date"] = pd.to_datetime(
-        recharges["recharge_date"], errors="coerce"
+    df = build_recharge_features(
+        df,
+        recharges,
+        pd.Timestamp("2026-03-31")
     )
-
-    recharges["status"] = (
-        recharges["status"].astype(str).str.strip().str.lower()
-    )
-
-    recharges = recharges[
-        (recharges["recharge_date"] >= start_date) &
-        (recharges["recharge_date"] <= cutoff_date)
-    ].copy()
-
-    successful = recharges[recharges["status"] == "success"]
-    failed = recharges[recharges["status"] == "failed"]
-
-    success_counts = successful.groupby("subscriber_id").size()
-    failed_counts = failed.groupby("subscriber_id").size()
-
-    last_success = successful.groupby("subscriber_id")[
-        "recharge_date"
-    ].max()
-
-    df["n_success_6m"] = (
-        df["subscriber_id"].map(success_counts).fillna(0)
-    )
-
-    df["n_failed_6m"] = (
-        df["subscriber_id"].map(failed_counts).fillna(0)
-    )
-
-    df["recency_days"] = (
-        cutoff_date - df["subscriber_id"].map(last_success)
-    ).dt.days
 
     numeric_columns = [
         "tenure_months",
@@ -901,7 +1184,11 @@ def rebuild_retention_features():
     return df
 
 
+
 def get_sql_subscriber_details(conn, subscriber_id):
+
+    cutoff_date = "2026-03-31"
+    start_date = "2025-10-01"
 
     subscriber = conn.execute(
         """
@@ -917,26 +1204,54 @@ def get_sql_subscriber_details(conn, subscriber_id):
             f"Subscriber {subscriber_id} not found in database."
         )
 
-    failed_count = conn.execute(
+    recharge_features = conn.execute(
         """
-        SELECT COUNT(*)
+        SELECT
+            SUM(
+                CASE WHEN LOWER(TRIM(status)) = 'success'
+                THEN 1 ELSE 0 END
+            ),
+            SUM(
+                CASE WHEN LOWER(TRIM(status)) = 'failed'
+                THEN 1 ELSE 0 END
+            ),
+            CAST(
+                julianday(?) -
+                julianday(
+                    MAX(
+                        CASE WHEN LOWER(TRIM(status)) = 'success'
+                        THEN DATE(recharge_date)
+                        END
+                    )
+                )
+                AS INTEGER
+            )
         FROM recharges
         WHERE subscriber_id = ?
-          AND LOWER(TRIM(status)) = 'failed'
           AND DATE(recharge_date) BETWEEN DATE(?) AND DATE(?)
         """,
-        (subscriber_id, "2025-10-01", "2026-03-31")
-    ).fetchone()[0]
+        (cutoff_date, subscriber_id, start_date, cutoff_date)
+    ).fetchone()
 
-    return int(float(subscriber[0])), int(failed_count)
+    success_count = int(recharge_features[0] or 0)
+    failed_count = int(recharge_features[1] or 0)
+    recency_days = recharge_features[2]
+
+    return (
+        int(float(subscriber[0])),
+        success_count,
+        failed_count,
+        recency_days
+    )
 
 
 def get_risk_band(probability):
-
-    if probability >= 0.70:
-        return "High"
+    """Assign a risk band based on churn probability."""
 
     if probability >= 0.40:
+        return "High"
+
+    if probability >= 0.20:
         return "Medium"
 
     return "Low"
@@ -959,13 +1274,19 @@ def get_expected_action(risk_band, tenure, failed_count):
 
     return "No retention offer applies; keep monitoring the account."
 
+
 def generate_retention_brief(
     subscriber_id,
     risk_band,
     tenure,
     failed_count,
+    segment_name,
     policy_results
 ):
+
+    parser = PydanticOutputParser(
+        pydantic_object=RetentionBrief
+    )
 
     policy_context = "\n\n".join(
         f"[{item['source']}]\n{item['text']}"
@@ -976,11 +1297,12 @@ def generate_retention_brief(
         {
             "role": "system",
             "content": (
-                "RETENTION BRIEF. "
-                "Use only the supplied policy context. "
-                "Return only valid JSON with these four fields: "
-                "subscriber_id, risk_band, recommended_action, "
-                "policy_source."
+                "RETENTION BRIEF\n"
+                "You are a Tata Play retention assistant.\n"
+                "Use only the supplied policy context.\n"
+                "Return valid JSON only.\n"
+                "Do not invent policy rules or offers.\n\n"
+                + parser.get_format_instructions()
             )
         },
         {
@@ -989,40 +1311,73 @@ def generate_retention_brief(
                 f"subscriber_id: {subscriber_id}\n"
                 f"risk_band: {risk_band}\n"
                 f"tenure_months: {tenure}\n"
-                f"failed_recharges_6m: {failed_count}\n\n"
+                f"failed_recharges_6m: {failed_count}\n"
+                f"segment: {segment_name}\n\n"
                 f"POLICY CONTEXT:\n{policy_context}"
             )
         }
     ]
 
-    response = call_llm(messages, max_tokens=300)
+    for attempt in range(3):
 
-    try:
-        data = json.loads(response)
-        brief = RetentionBrief.model_validate(data)
+        response = call_llm(
+            messages,
+            max_tokens=300
+        ).strip()
 
-    except (json.JSONDecodeError, ValidationError) as error:
-        raise ValueError(
-            f"Invalid retention brief for {subscriber_id}: {error}"
-        )
+        print(messages[-1]["content"])
 
-    if brief.subscriber_id != subscriber_id:
-        raise ValueError("Subscriber ID does not match.")
+        try:
+            brief_data = json.loads(response)
+            brief_data["segment"] = segment_name
 
-    if brief.risk_band != risk_band:
-        raise ValueError("Risk band does not match.")
+            brief = RetentionBrief.model_validate(brief_data)
 
-    expected_action = get_expected_action(
-        risk_band, tenure, failed_count
-    )
+            if brief.subscriber_id != subscriber_id:
+                raise ValueError("Subscriber ID does not match.")
 
-    if brief.recommended_action != expected_action:
-        raise ValueError("Recommended action failed policy validation.")
+            if brief.risk_band != risk_band:
+                raise ValueError("Risk band does not match.")
+            if brief.segment != segment_name:
+                raise ValueError("Subscriber segment does not match.")
+            
 
-    if brief.policy_source != "retention_offers_policy.txt":
-        raise ValueError("Unexpected policy source.")
+            expected_action = get_expected_action(
+                risk_band, tenure, failed_count
+            )
 
-    return brief.model_dump()
+            if brief.recommended_action != expected_action:
+                raise ValueError(
+                    "Recommended action failed policy validation."
+                )
+
+            if brief.policy_source != "retention_offers_policy.txt":
+                raise ValueError("Unexpected policy source.")
+
+            return brief.model_dump(), attempt + 1
+
+        except Exception as error:
+
+            if attempt == 2:
+                raise ValueError(
+                    f"Invalid retention brief for {subscriber_id}: {error}"
+                )
+
+            messages.append({
+                "role": "assistant",
+                "content": response
+            })
+
+            messages.append({
+                "role": "user",
+                "content": (
+                    f"VALIDATION ERROR: {error}\n"
+                    "Return a corrected JSON response only."
+                )
+            })
+
+    raise ValueError("Retention brief generation failed.")
+
 
 
 def run_retention_briefs(collection):
@@ -1034,9 +1389,15 @@ def run_retention_briefs(collection):
     database_path = ROOT_DIR / "outputs" / "tata_play.db"
 
     model = joblib.load(model_path)
-
     priority = pd.read_csv(priority_path)
     features_df = rebuild_retention_features()
+
+    segments_path = ROOT_DIR / "outputs" / "segments.csv"
+    segments_df = pd.read_csv(segments_path)
+
+    segment_lookup = segments_df.set_index(
+        "subscriber_id"
+    )["segment_name"].to_dict()
 
     feature_columns = list(model.feature_names_in_)
 
@@ -1046,30 +1407,36 @@ def run_retention_briefs(collection):
     ]
 
     if missing_columns:
-        raise ValueError(
-            f"Missing model features: {missing_columns}"
-        )
+        raise ValueError(f"Missing model features: {missing_columns}")
 
     feature_data = features_df.set_index("subscriber_id")
     X = feature_data[feature_columns]
 
     conn = sqlite3.connect(database_path)
-
     results = []
 
     try:
         for _, row in priority.iterrows():
 
             subscriber_id = str(row["subscriber_id"])
-
             print(f"\nProcessing {subscriber_id}...")
 
             if subscriber_id not in X.index:
                 raise ValueError(
                     f"{subscriber_id} not found in clean subscriber data."
                 )
+            tenure, success_count, failed_count, recency_days = get_sql_subscriber_details(
+                conn, subscriber_id
+            )
 
-            subscriber_X = X.loc[[subscriber_id]]
+            subscriber_X = X.loc[[subscriber_id]].copy()
+
+            subscriber_X.loc[:, "tenure_months"] = tenure
+            subscriber_X.loc[:, "n_success_6m"] = success_count
+            subscriber_X.loc[:, "n_failed_6m"] = failed_count
+            subscriber_X.loc[:, "recency_days"] = (
+                np.nan if recency_days is None else recency_days
+            )
 
             probability = float(
                 model.predict_proba(subscriber_X)[0, 1]
@@ -1077,32 +1444,23 @@ def run_retention_briefs(collection):
 
             saved_probability = float(row["churn_probability"])
 
-            if not np.isclose(
-                probability,
-                saved_probability,
-                atol=0.00011
-            ):
+            if not np.isclose(probability, saved_probability, atol=0.00011):
                 raise ValueError(
-                    f"Probability mismatch for {subscriber_id}: "
-                    f"model={probability:.6f}, "
-                    f"saved={saved_probability:.6f}"
+                    f"Probability mismatch for {subscriber_id}"
                 )
 
-            tenure, failed_count = get_sql_subscriber_details(
-                conn, subscriber_id
-            )
-
             risk_band = get_risk_band(probability)
+            segment_name = segment_lookup.get(subscriber_id)
 
-            expected_action = get_expected_action(
-                risk_band, tenure, failed_count
-            )
+            if segment_name is None:
+                raise ValueError(
+                    f"Segment not found for {subscriber_id}"
+                )
 
             policy_query = (
-                f"Retention policy for a {risk_band} risk subscriber. "
-                f"Tenure is {tenure} months and failed recharges "
-                f"in six months are {failed_count}. "
-                f"Relevant offer: {expected_action}"
+                f"retention offer for a {risk_band} risk subscriber "
+                f"with {tenure} months tenure and "
+                f"{failed_count} failed recharges"
             )
 
             policy_results = retrieve_policy(
@@ -1112,17 +1470,17 @@ def run_retention_briefs(collection):
             if not policy_results:
                 raise ValueError("No policy context retrieved.")
 
-            brief = generate_retention_brief(
+            brief, attempts = generate_retention_brief(
                 subscriber_id,
                 risk_band,
                 tenure,
                 failed_count,
+                segment_name,
                 policy_results
             )
 
-            brief["churn_probability"] = round(probability, 6)
-            brief["tenure_months"] = tenure
-            brief["failed_recharges_6m"] = failed_count
+            brief["status"] = "valid"
+            brief["attempts"] = attempts
 
             results.append(brief)
 
@@ -1142,8 +1500,22 @@ def run_retention_briefs(collection):
             file.write(json.dumps(result) + "\n")
 
     print("\nRETENTION BRIEF SUMMARY")
+
     print("Total subscribers:", len(results))
-    print("Valid briefs:", len(results))
+    print("Valid briefs:", sum(
+        1 for result in results if result["status"] == "valid"
+    ))
+
+    print("\nRisk Band Counts:")
+    print(pd.Series(
+        [result["risk_band"] for result in results]
+    ).value_counts())
+
+    print("\nRecommended Action Counts:")
+    print(pd.Series(
+        [result["recommended_action"] for result in results]
+    ).value_counts())
+
     print("Saved file:", output_path)
 
 # =====================================================
@@ -1165,6 +1537,8 @@ if __name__ == "__main__":
     collection = build_policy_collection()
 
     test_policy_retrieval(collection)
+
+    run_rag_evaluation(collection)
 
     evaluate_policy_retrieval(collection)
 
