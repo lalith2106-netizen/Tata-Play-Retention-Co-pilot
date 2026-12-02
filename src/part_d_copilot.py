@@ -1,3 +1,4 @@
+
 import sqlite3
 import pandas as pd
 import numpy as np
@@ -671,48 +672,31 @@ POLICY_EVAL = [
 ]
 
 
+
 def chunk_text(text, size=400, overlap=60):
-    """Split policy text into overlapping word-safe chunks."""
+    """Split text into fixed-size character chunks with overlap."""
 
     chunks = []
     start = 0
 
-    while start < len(text):
-        end = min(start + size, len(text))
-
-        if end < len(text):
-            space_position = text.rfind(" ", start, end)
-
-            if space_position > start:
-                end = space_position
-
-        chunk = text[start:end].strip()
-
-        if chunk:
-            chunks.append(chunk)
-
-        if end >= len(text):
-            break
-
-        next_start = end - overlap
-
-        while next_start < len(text) and text[next_start] != " ":
-            next_start += 1
-
-        start = next_start + 1
+    while start + overlap < len(text):
+        chunk = text[start:start + size]
+        chunks.append(chunk)
+        start += size - overlap
 
     return chunks
 
 
 
-def build_policy_collection():
+
+def build_policy_collection(size=400, overlap=60, collection_name="tata_play_policies"):
 
     print("\n========== PART D STEP 4: POLICY ASSISTANT ==========")
 
     client = chromadb.Client()
 
     try:
-        client.delete_collection("tata_play_policies")
+        client.delete_collection(collection_name)
     except Exception:
         pass
 
@@ -721,7 +705,7 @@ def build_policy_collection():
     )
 
     collection = client.create_collection(
-        name="tata_play_policies",
+        name=collection_name,
         metadata={"hnsw:space": "cosine"},
         embedding_function=embedding_function
     )
@@ -733,7 +717,7 @@ def build_policy_collection():
     for policy_file in sorted(POLICY_DIR.glob("*.txt")):
 
         text = policy_file.read_text(encoding="utf-8")
-        chunks = chunk_text(text)
+        chunks = chunk_text(text, size=size, overlap=overlap)
 
 
         print(f"{policy_file.name}: {len(chunks)} chunks")
@@ -759,6 +743,22 @@ def build_policy_collection():
     print("ChromaDB collection created successfully.")
 
     return collection
+
+
+
+def compare_chunk_sizes():
+
+    print("\n========== CHUNK SIZE RETRIEVAL COMPARISON ==========")
+
+    collection_200 = build_policy_collection(
+        size=200,
+        overlap=30,
+        collection_name="tata_play_policies_200_30"
+    )
+
+    print("\nEvaluating 200/30 configuration:")
+    run_rag_evaluation(collection_200)
+
 
 
 def retrieve_policy(collection, question, top_k=3):
@@ -812,6 +812,7 @@ def keyword_baseline(question):
 
 def run_rag_evaluation(collection):
 
+    
     print("\n========== RAG RETRIEVAL EVALUATION ==========")
 
     semantic_top1 = 0
@@ -1532,12 +1533,14 @@ if __name__ == "__main__":
 
     test_retry_validation()
 
+    compare_chunk_sizes()
     run_ticket_extraction()
 
     collection = build_policy_collection()
 
     test_policy_retrieval(collection)
 
+   
     run_rag_evaluation(collection)
 
     evaluate_policy_retrieval(collection)

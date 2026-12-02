@@ -112,47 +112,73 @@ python src/part_d_copilot.py
 
 The Part D workflow uses the supplied mock LLM by default. It does not require a live API key for the mock tests.
 
-## Part A — Data Preparation and Database Design
+## Part A — Data Foundation: Audit, Clean, Store, Query
 
 ### 1. Data Audit
 
-Part A focuses on auditing, cleaning and storing subscriber, recharge and plan datasets.
+Part A focuses on auditing, cleaning and storing subscriber, recharge and plan datasets. The raw data was inspected using Pandas before applying any cleaning operations.
 
 **Subscribers dataset**
-- Original records: 2,415
-- Exact duplicate rows: 15
-- Distinct subscriber IDs: 2,400
-- Missing age values: 99
-- Missing payment mode values: 116
-- Missing next-cycle recharge values: 516
+
+| Audit item | Result |
+|---|---:|
+| Original shape | 2,415 × 17 |
+| Exact duplicate rows | 15 |
+| Distinct subscriber IDs | 2,400 |
+| Missing age | 99 (4.10%) |
+| Missing payment mode | 116 (4.80%) |
+| Missing next-cycle recharge | 516 (21.37%) |
+| Invalid ages outside 10–100 | 6 |
+| Distinct raw city spellings | 22 |
+| Distinct raw auto-renew spellings | 6 |
 
 **Recharges dataset**
-- Original records: 13,055
-- Exact duplicate rows: 60
-- Distinct recharge IDs: 12,995
-- Invalid amount formats: 366
-- Subscriber IDs not found in subscribers: 10
+
+| Audit item | Result |
+|---|---:|
+| Original shape | 13,055 × 6 |
+| Exact duplicate rows | 60 |
+| Distinct recharge IDs | 12,995 |
+| Invalid amount formats | 366 |
+| Distinct raw status spellings | 6 |
+| Recharge rows with unknown subscriber IDs | 10 |
 
 **Plans dataset**
-- Original records: 6
-- Exact duplicate rows: 0
+
+| Audit item | Result |
+|---|---:|
+| Original records | 6 |
+| Exact duplicate rows | 0 |
+
+The data types, missing-value counts and missing-value percentages of every column were inspected for the raw subscriber and recharge tables.
 
 ### 2. Data Cleaning
 
-The following cleaning operations were performed:
+The following cleaning operations were performed using Pandas:
 
-- Removed exact duplicate subscriber and recharge records.
-- Standardized city names into seven cities: Mumbai, Delhi, Chennai, Bengaluru, Hyderabad, Pune and Kolkata.
-- Standardized auto-renew values into Yes and No.
-- Converted invalid ages outside the 10–100 range into missing values.
-- Removed recharge records belonging to unknown subscribers.
-- Converted recharge amounts into numeric values and rebuilt invalid amounts using the subscriber's monthly recharge value.
+**Subscribers**
+- Removed 15 exact duplicate rows, leaving 2,400 subscribers.
+- Standardized city names by trimming spaces, ignoring case and mapping alternative spellings to seven standard cities.
+- Standardized `auto_renew` values into `Yes` and `No`.
+- Converted 6 invalid ages outside the 10–100 range into missing values.
+- Preserved existing missing values instead of filling them.
+
+**Recharges**
+- Removed 60 exact duplicate rows.
+- Removed 10 recharge records belonging to unknown subscribers.
+- Converted recharge amounts into numeric values.
+- Rebuilt 364 invalid recharge amounts using the corresponding subscriber's `monthly_recharge_inr`.
 - Converted recharge statuses into lowercase.
-- Converted recharge dates into datetime format.
-- Preserved genuine missing values instead of filling them with artificial values.
+- Parsed recharge dates into datetime values.
+
+**Plans**
 - Copied the plans dataset without modification.
 
+Missing values were not filled during Part A because imputation must happen inside the Part B preprocessing pipeline after splitting the data. This prevents information from validation or test rows from influencing the training process.
+
 ### 3. Cleaned Dataset Results
+
+The cleaned datasets were saved as CSV files in `data/clean/`.
 
 | Dataset | Final records |
 |---|---:|
@@ -173,160 +199,431 @@ The following cleaning operations were performed:
 | Kolkata | 156 |
 
 **Auto-renew distribution**
-- No: 1,355
-- Yes: 1,045
 
-Remaining missing values:
-- Age: 104
-- Payment mode: 114
+| Value | Subscribers |
+|---|---:|
+| No | 1,355 |
+| Yes | 1,045 |
 
-Recharge status distribution:
-- Success: 11,442
-- Failed: 1,422
-- Pending: 121
+**Remaining missing values**
+
+| Column | Missing values |
+|---|---:|
+| Age | 104 |
+| Payment mode | 114 |
+
+**Recharge status distribution**
+
+| Status | Records |
+|---|---:|
+| Success | 11,442 |
+| Failed | 1,422 |
+| Pending | 121 |
+
+Total successful recharge amount: **INR 6,457,573**.
+
+The cleaned subscriber dataset contains 514 churned subscribers, representing 21.42% of the total.
 
 ### 4. Database Design
 
-The cleaned datasets were stored in an SQLite database using Python's `sqlite3` library and Pandas `to_sql()` method.
+The three cleaned datasets were stored in an SQLite database using Python's `sqlite3` library and Pandas `DataFrame.to_sql()` method.
 
-Database location:
-
-`data/tataplay.db`
+Database location: `data/tataplay.db`
 
 The database contains three tables:
-- subscribers
-- recharges
-- plans
+- `subscribers`
+- `recharges`
+- `plans`
 
-Cleaned CSV files were saved in `data/clean/`.
+The database was validated to confirm the following row counts:
+
+| Table | Rows |
+|---|---:|
+| subscribers | 2,400 |
+| recharges | 12,985 |
+| plans | 6 |
 
 ### 5. SQL Analysis
 
-Four SQL queries were created in `sql/queries.sql` and executed against the SQLite database.
+Four SQL queries were written in `sql/queries.sql` and executed against the SQLite database. Only successful recharges were considered for revenue and spending calculations.
 
 **Q1. Successful Recharge Revenue by Plan**
 
-Used INNER JOIN to calculate total revenue, average recharge amount and distinct subscribers for each plan.
+Used `INNER JOIN` to combine plans, subscribers and successful recharges. Calculated total revenue, average recharge amount and distinct subscribers.
 
-| Plan | Revenue (INR) |
-|---|---:|
-| Premium | 1,471,199 |
-| Standard | 1,323,622 |
-| Standard HD | 1,283,471 |
-| Premium Plus | 1,262,398 |
-| Basic | 782,554 |
-| Basic Lite | 334,329 |
+| Plan | Revenue (INR) | Average (INR) | Distinct subscribers |
+|---|---:|---:|---:|
+| Premium | 1,471,199 | 860.35 | 339 |
+| Standard | 1,323,622 | 492.60 | 559 |
+| Standard HD | 1,283,471 | 645.61 | 407 |
+| Premium Plus | 1,262,398 | 1,075.30 | 228 |
+| Basic | 782,554 | 326.61 | 493 |
+| Basic Lite | 334,329 | 224.83 | 298 |
+
+The Premium plan has the highest successful recharge revenue.
+
+The Premium plan's revenue was also independently confirmed using a Pandas `groupby` calculation.
 
 **Q2. Subscribers Without Successful Recharges**
 
-Used LEFT JOIN to identify subscribers who never completed a successful recharge.
+Used `LEFT JOIN` to identify subscribers who never completed a successful recharge.
 
-Result: 76 subscribers.
+Results:
+- Subscribers without successful recharges: **76**
+- Subscribers with zero tenure: **68**
+
+An `INNER JOIN` would return only subscribers who have matching successful recharge records. Therefore, it would exclude the 76 subscribers without successful recharges from the result.
 
 **Q3. City-wise Subscriber Spending Ranking**
 
 Used three SQL window functions:
-- RANK(): assigns the same rank to tied values and skips the next rank.
-- DENSE_RANK(): assigns the same rank to tied values without skipping ranks.
-- ROW_NUMBER(): assigns a unique row number, using subscriber ID to break ties.
+- `RANK()`: assigns the same rank to tied values and skips the next rank.
+- `DENSE_RANK()`: assigns the same rank to tied values without skipping ranks.
+- `ROW_NUMBER()`: assigns a unique row number, using subscriber ID to break ties.
 
-Result: 2,324 subscribers ranked.
+Subscribers with `RANK() = 1` per city:
+
+| City | Subscribers |
+|---|---:|
+| Bengaluru | 10 |
+| Chennai | 10 |
+| Delhi | 5 |
+| Hyderabad | 5 |
+| Kolkata | 2 |
+| Mumbai | 6 |
+| Pune | 4 |
+
+**Kolkata's first four rows**
+
+| Subscriber ID | Total spend (INR) | RANK | DENSE_RANK | ROW_NUMBER |
+|---|---:|---:|---:|---:|
+| TP00074 | 6,876 | 1 | 1 | 1 |
+| TP00917 | 6,876 | 1 | 1 | 2 |
+| TP00143 | 6,582 | 3 | 2 | 3 |
+| TP01355 | 6,582 | 3 | 2 | 4 |
+
+For finding all top spenders per city, `RANK()` is appropriate because it includes ties; `DENSE_RANK()` also includes ties but numbers subsequent ranks differently, while `ROW_NUMBER()` keeps only one subscriber at rank 1.
 
 **Q4. Running Recharge Total**
 
-Used the SUM() window function to calculate the running total of successful recharges for subscriber TP00010.
+Used `SUM(amount_inr) OVER()` to calculate the running total of successful recharges for subscriber `TP00010`, ordered by recharge date and recharge ID.
 
-Result:
+Results:
 - Successful recharges: 5
 - Amount per recharge: INR 498
-- Final running total: INR 2,490
+- Final running total: **INR 2,490**
 
 ### 6. Outcome
 
 Part A established a cleaned and structured data foundation for the remaining project tasks, including churn prediction, customer segmentation, policy retrieval and retention recommendations.
 
-## Part B — Churn Prediction
+The clean CSV files and SQLite database are used by Parts B, C and D.
 
-### Overview
+## Part B — Churn Prediction You Can Trust
 
-Part B develops a machine learning model to predict whether a subscriber is likely to leave Tata Play.
+### 1. Problem Framing
 
-The target variable is `churned`. The model uses subscriber details, recharge history, payment information, and customer support activity.
+The objective is to predict which Tata Play subscribers are likely to churn in April 2026. The prediction helps the retention desk identify customers who may leave and take action before cancellation.
 
-### Data Preparation and Feature Engineering
+| Framing question | Answer |
+|---|---|
+| What decision does the prediction drive? | Whether a subscriber should receive a retention offer. |
+| Who acts on the prediction? | The retention desk contacts high-risk subscribers and provides suitable offers. |
+| What is the exact target column? | `churned` |
+| What type of target is it? | Categorical binary target: 0 = stays, 1 = churns. |
+| What does a wrong prediction cost? | Missing a churner costs ₹1,200. Giving an unnecessary offer costs ₹300. |
 
-- Created recharge features using data up to March 31, 2026.
-- Generated successful recharge count, failed recharge count, and recharge recency.
-- Handled subscribers without recharge history.
-- Excluded `closure_request_logged` and `next_cycle_recharge_inr` to prevent data leakage.
-- Split the data into training (1,440), validation (480), and testing (480).
+**Class balance:**
 
-### Model Development
+- Total subscribers: 2,400
+- Subscribers who stayed: 1,886
+- Subscribers who churned: 514
+- Churn rate: 21.42%
 
-Two machine learning models were tuned:
+### 2. Data Preparation and Feature Engineering
 
-- Logistic Regression
-- Random Forest
+Part B uses the cleaned subscriber and recharge datasets from Part A.
 
-A preprocessing pipeline was used with median imputation and standard scaling for numerical features, and most-frequent imputation and one-hot encoding for categorical features.
+Recharge features were calculated using data up to 31 March 2026.
 
-The transformed dataset contained 31 features. Model tuning used 5-fold Stratified Cross-Validation.
+Three features were created:
 
-### Model Selection
+- `n_success_6m`: Number of successful recharges during the previous six months.
+- `n_failed_6m`: Number of failed recharges during the previous six months.
+- `recency_days`: Days between 31 March 2026 and the last successful recharge.
 
-Random Forest was selected based on validation business cost.
+Subscribers without recharge history receive zero for both recharge counts. Recency is missing for 76 subscribers because they have no successful recharge in the period.
 
-| Model | Best CV F1 | Selected Threshold | Validation Cost |
-|---|---:|---:|---:|
-| Logistic Regression | 0.5073 | 0.20 | ₹56,400 |
-| Random Forest | 0.4385 | 0.30 | ₹53,100 |
+**Features used for modelling**
 
-The Random Forest model was selected because it achieved the lower validation business cost.
+The model uses 12 numerical features:
 
-### Final Test Results
+`tenure_months`, `age`, `add_on_count`, `monthly_recharge_inr`, `hours_watched_per_week`, `hd_hours_per_week`, `sports_hours_per_week`, `channels_watched`, `support_calls_90d`, `n_success_6m`, `n_failed_6m`, `recency_days`.
 
-| Metric | Random Forest Result |
+The four categorical features are:
+
+`city`, `plan_id`, `payment_mode`, `auto_renew`.
+
+**Data leakage prevention**
+
+The following columns were excluded from normal model features because they would not be available at prediction time:
+
+- `closure_request_logged`
+- `next_cycle_recharge_inr`
+
+The leakage experiment compared a Random Forest with and without these columns.
+
+| Experiment | Validation Accuracy | Validation F1 |
+|---|---:|---:|
+| With leakage columns | 0.9833 | 0.9612 |
+| Without leakage columns | 0.8229 | 0.5143 |
+
+The leaky model achieves an artificially high score because it uses information that would not be available when making a real prediction. Therefore, its performance cannot be trusted for future subscribers, and those columns must not be used in the production model.
+
+**Train, validation and test split**
+
+The data was divided using stratified train-test splitting with `random_state=42`.
+
+| Dataset | Total rows | Churners |
+|---|---:|---:|
+| Training | 1,440 | 308 |
+| Validation | 480 | 103 |
+| Test | 480 | 103 |
+
+- Training data is used to fit preprocessing and machine learning models.
+- Validation data is used to compare models and select the business-cost threshold.
+- Test data is used only for the final evaluation after model and threshold selection.
+
+### 3. Preprocessing Without Data Leakage
+
+A `ColumnTransformer` was created for preprocessing.
+
+**Numerical features:**
+- Missing values are filled using `SimpleImputer(strategy="median")`.
+- `StandardScaler` is used to scale the numerical values.
+
+**Categorical features:**
+- Missing values are filled using `SimpleImputer(strategy="most_frequent")`.
+- `OneHotEncoder(handle_unknown="ignore")` converts categories into numerical features.
+
+The preprocessing pipeline was fitted only on training data.
+
+**Preprocessing results**
+
+| Diagnostic | Result |
 |---|---:|
-| Accuracy | 80.00% |
-| Precision | 52.48% |
-| Recall | 71.84% |
-| F1 Score | 60.66% |
+| Transformed feature count | 31 |
+| Learned age median | 38.0 |
+| Scaler training tenure mean | 22.6528 |
+| Full-data tenure mean | 22.46 |
+| Missing values after transformation | 0 |
+
+The two tenure means differ because the scaler was fitted only on the training dataset, while the full-data mean includes training, validation and test rows.
+
+Every machine learning model uses a pipeline containing this preprocessing transformer.
+
+### 4. Baseline Models and Overfitting
+
+**Majority-class baseline**
+
+The majority baseline always predicts that the subscriber will stay.
+
+| Metric | Result |
+|---|---:|
+| Accuracy | 0.7854 |
+| Churn-class F1 | 0.0000 |
+
+**Logistic Regression baseline**
+
+`LogisticRegression(max_iter=1000)` was trained using the preprocessing pipeline.
+
+| Metric | Result |
+|---|---:|
+| Accuracy | 0.8333 |
+| Precision | 0.6456 |
+| Recall | 0.4951 |
+| F1 | 0.5604 |
+
+**Decision Tree depth experiment**
+
+The decision tree was tested with maximum depths from 1 to 10.
+
+| Max Depth | Training Accuracy | Validation F1 |
+|---:|---:|---:|
+| 1 | 0.8146 | 0.4339 |
+| 2 | 0.8319 | 0.4129 |
+| 3 | 0.8389 | 0.4076 |
+| 4 | 0.8438 | 0.4217 |
+| 5 | 0.8625 | 0.5288 |
+| 6 | 0.8826 | 0.5446 |
+| 7 | 0.9076 | 0.4880 |
+| 8 | 0.9243 | 0.4893 |
+| 9 | 0.9438 | 0.4679 |
+| 10 | 0.9569 | 0.4404 |
+
+Depth 6 produced the best validation F1 score of approximately 0.545.
+
+**Overfitting comparison**
+
+| Model | Training Accuracy | Validation F1 |
+|---|---:|---:|
+| Unrestricted Decision Tree | 1.0000 | 0.4595 |
+| Default Random Forest | 1.0000 | 0.5143 |
+
+The widening difference between training performance and validation performance indicates overfitting. A greedy decision tree repeatedly selects splits that improve training performance, but deeper splits can capture noise instead of patterns that generalize to new subscribers.
+
+### 5. Hyperparameter Tuning with Cross-Validation
+
+Five-fold stratified cross-validation was used:
+
+`StratifiedKFold(n_splits=5, shuffle=True, random_state=42)`
+
+Both model searches used `GridSearchCV` with `scoring="f1"` and training data only.
+
+**Logistic Regression grid**
+
+Values tested for C:
+
+`{0.01, 0.1, 1, 10, 100}`
+
+- Combinations: 5
+- Total model fits: 25
+- Best parameter: `C=100`
+- Mean CV F1: 0.5073
+- CV standard deviation: 0.0352
+
+**Random Forest grid**
+
+| Parameter | Values |
+|---|---|
+| `n_estimators` | 50, 100, 150 |
+| `max_depth` | 3, 4, 5, 6, 8 |
+| `max_features` | 3, 4, 5 |
+
+- Total combinations: 3 × 5 × 3 = 45
+- Total model fits: 45 × 5 = 225
+- Best parameters: `n_estimators=100`, `max_depth=8`, `max_features=5`
+- Mean CV F1: 0.4385
+- CV standard deviation: 0.0614
+
+Logistic Regression has a smaller standard deviation, so its performance is more consistent across folds. This matters because consistent performance suggests less variation when the model is trained on different samples of the data.
+
+### 6. Cost-Based Threshold Selection and Test Evaluation
+
+The default classification threshold of 0.5 was not used automatically.
+
+For each tuned model, churn probabilities were calculated on the validation dataset. Thresholds from 0.10 to 0.90 were tested in steps of 0.05.
+
+The business cost formula is:
+
+`Total Cost = (Missed Churners × ₹1,200) + (Unnecessary Offers × ₹300)`
+
+**Selected validation thresholds**
+
+| Model | Threshold | Validation Cost |
+|---|---:|---:|
+| Logistic Regression | 0.20 | ₹56,400 |
+| Random Forest | 0.30 | ₹53,100 |
+
+Random Forest was selected because it achieved the lower validation business cost.
+
+**Final test results for both models**
+
+| Model | Threshold | TN | FP | FN | TP | Precision | Recall | F1 | Test Cost |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Logistic Regression | 0.20 | 275 | 102 | 17 | 86 | 0.4574 | 0.8350 | 0.5911 | ₹51,000 |
+| Random Forest | 0.30 | 310 | 67 | 29 | 74 | 0.5248 | 0.7184 | 0.6066 | ₹54,900 |
+
+**Comparison with reference policies**
+
+The test set contains 103 actual churners.
+
+| Policy | Test Business Cost |
+|---|---:|
+| No action | ₹123,600 |
+| Offer everybody | ₹113,100 |
+| Selected Random Forest | ₹54,900 |
+
+**Selected model: Random Forest**
+
+Random Forest was selected using its lower validation cost of ₹53,100 rather than its test result. Its test cost is ₹54,900, which is approximately 44.4% of the no-action cost. It achieves 0.7184 recall and 0.6066 F1, passing both required performance thresholds. Although Logistic Regression is more consistent across cross-validation folds and easier to explain, Random Forest provides the lower validation business cost and a better test F1 score. Its feature importances also provide useful information about the factors associated with churn.
+
+**Final Random Forest test metrics**
+
+| Metric | Result |
+|---|---:|
+| Accuracy | 0.8000 |
+| Precision | 0.5248 |
+| Recall | 0.7184 |
+| F1 Score | 0.6066 |
 | ROC-AUC | 0.8656 |
-| Decision Threshold | 0.30 |
-| Test Business Cost | ₹54,900 |
+| Business Cost | ₹54,900 |
 
-The model successfully passed the required test conditions:
+The selected model satisfies all acceptance criteria:
 
-- Business cost below ₹74,160.
-- Recall above 0.55.
-- F1 score above 0.50.
+- Test cost is below ₹74,160.
+- Recall is above 0.55.
+- F1 score is above 0.50.
 
-### Feature Importance
+### 7. Feature Importance and Model Persistence
 
-The five most important Random Forest features included:
+**Top five Random Forest features**
 
-1. Support calls in the last 90 days.
-2. Recharge recency.
-3. Subscriber tenure.
-4. Successful recharge count.
-5. HD viewing hours per week.
+| Feature | Importance |
+|---|---:|
+| `numeric__support_calls_90d` | 0.196122 |
+| `numeric__recency_days` | 0.090646 |
+| `numeric__tenure_months` | 0.081846 |
+| `numeric__n_success_6m` | 0.078591 |
+| `numeric__hd_hours_per_week` | 0.066802 |
 
-### Business Impact
+Support calls are the most important feature, indicating that customer support activity provides useful information for identifying subscribers at risk of leaving. Recharge recency and tenure are also important signals.
 
-The business cost considers:
+**Logistic Regression coefficient interpretation**
 
-- Missed churner: ₹1,200.
-- Unnecessary retention offer: ₹300.
+| Feature | Coefficient | Business interpretation |
+|---|---:|---|
+| `support_calls_90d` | +1.0747 | More support calls are associated with higher churn probability. |
+| `tenure_months` | -0.5112 | Longer subscriber tenure is associated with lower churn probability. |
+| `n_failed_6m` | +0.2111 | More failed recharges are associated with higher churn probability. |
 
-This helps the retention team prioritize subscribers who are more likely to leave.
+These coefficient signs describe associations learned by the model, not proof of cause and effect.
+
+**Model persistence**
+
+The selected Random Forest pipeline was saved using `joblib.dump` to:
+
+`outputs/churn_model.joblib`
+
+It was then reloaded using `joblib.load`.
+
+The original and reloaded models produced identical test probabilities and class predictions.
+
+**Test scores**
+
+The file `outputs/test_scores.csv` contains 480 test subscribers with these columns:
+
+- `subscriber_id`
+- `churn_probability`
+- `churned`
+
+**Preprocessing and evaluation order**
+
+1. Split the complete dataset into training, validation and test sets.
+2. Fit preprocessing and tune models using training rows only.
+3. Compare models and select thresholds using validation rows.
+4. Evaluate the selected models once on the test rows.
+5. Save the selected model and test predictions.
+
+No imputer, scaler, encoder or threshold search was fitted or selected using test rows.
 
 ### Saved Outputs
 
 The following files are saved in the `outputs/` directory:
 
-- `churn_model.joblib` — trained Random Forest pipeline.
+- `churn_model.joblib` — selected Random Forest pipeline.
 - `churn_threshold.json` — selected decision threshold.
-- `test_scores.csv` — test subscriber IDs, churn probabilities, and actual churn labels.
+- `test_scores.csv` — test subscriber IDs, churn probabilities and actual churn labels.
 - `test_model_comparison.csv` — test comparison of both models.
 - `validation_cost_results.csv` — validation threshold and cost results.
 - `forest_feature_importance.csv` — Random Forest feature importance.
@@ -334,406 +631,466 @@ The following files are saved in the `outputs/` directory:
 - `logistic_cv_results.csv` — Logistic Regression tuning results.
 - `forest_cv_results.csv` — Random Forest tuning results.
 
-The saved model was reloaded successfully, and its predictions matched the original predictions.
+**Conclusion**
+
+Part B successfully builds and evaluates a churn prediction model using historical subscriber and recharge information. The selected Random Forest model meets the required test performance and business-cost criteria. Its predictions can be used by the retention desk to prioritize subscribers for suitable retention actions.
 
 ## Part C — Customer Segmentation, Spend Prediction and Revenue at Risk
 
-### 1. Customer Segmentation
+### 1. Customer Segmentation Using K-Means
 
-Applied K-means clustering using three standardized features:
-- Tenure months
-- Hours watched per week
-- Monthly recharge amount
+Applied K-means clustering to group subscribers based on three standardized features:
 
-Evaluated K values from 2 to 8 using inertia and silhouette scores. Selected **K = 3** based on the elbow pattern, silhouette results and business interpretation.
+- `tenure_months`
+- `hours_watched_per_week`
+- `monthly_recharge_inr`
 
-| Segment | Subscribers | Average Recharge | Churn Rate |
-|---|---:|---:|---:|
-| Premium | 651 | ₹872.60 | 11.1% |
-| Regular | 717 | ₹404.24 | 16.0% |
-| At-Risk | 1,032 | ₹464.75 | 31.7% |
+Evaluated K values from 2 to 8 using inertia and silhouette scores, with `n_init=10` and `random_state=42`.
 
-Recommended actions:
-- Premium: Offer loyalty benefits and premium add-ons.
-- Regular: Maintain engagement through regular communication.
-- At-Risk: Prioritize retention calls and suitable offers.
+**K-means evaluation results:**
 
-A new subscriber with tenure 4 months, 15 viewing hours and ₹520 recharge was assigned to the At-Risk segment. Manual Euclidean distance calculation agreed with the K-means prediction.
+| K | Inertia | Silhouette |
+|---:|---:|---:|
+| 2 | 3728.219 | 0.420 |
+| 3 | 2812.958 | 0.346 |
+| 4 | 2193.933 | 0.340 |
+| 5 | 1781.092 | 0.343 |
+| 6 | 1502.476 | 0.344 |
+| 7 | 1292.830 | 0.364 |
+| 8 | 1191.417 | 0.336 |
+
+Selected **K = 3** based on the elbow pattern, silhouette results and business interpretation.
+
+Inertia decreases as the number of clusters increases because more clusters fit the data more closely. Although K=2 has the highest silhouette score, K=3 provides three meaningful business groups that are easier to use for customer retention strategies.
+
+**Segment profiles:**
+
+| Segment | Subscribers | Average Tenure | Average Viewing Hours | Average Recharge | Churn Rate |
+|---|---:|---:|---:|---:|---:|
+| Premium | 651 | 34.187 | 31.729 | ₹872.60 | 11.1% |
+| Regular | 717 | 32.416 | 13.362 | ₹404.24 | 16.0% |
+| At-Risk | 1,032 | 8.145 | 13.397 | ₹464.75 | 31.7% |
+
+**Recommended business actions:**
+
+- **Premium:** Offer loyalty benefits and premium add-ons.
+- **Regular:** Maintain engagement through regular communication.
+- **At-Risk:** Prioritize retention calls and suitable offers.
+
+**New subscriber prediction:**
+
+Tested a new subscriber with the following details:
+
+- Tenure: 4 months
+- Viewing hours: 15 per week
+- Monthly recharge: ₹520
+
+Calculated Euclidean distances from the new subscriber to all three cluster centroids.
+
+| Segment | Euclidean Distance |
+|---|---:|
+| Premium (Segment 0) | 2.8803 |
+| Regular (Segment 1) | 1.9155 |
+| At-Risk (Segment 2) | 0.3766 |
+
+The At-Risk segment has the smallest distance. Therefore, the new subscriber was assigned to **Segment 2 — At-Risk**.
+
+The manual distance calculation matched the result returned by `KMeans.predict()`.
+
+**Note:** Cluster numbers are labels only. They do not represent any ranking or order.
 
 ### 2. Correlation Analysis
 
-Identified five feature pairs with absolute correlation above 0.90. The strongest correlation was between viewing hours and HD viewing hours (0.979).
+Calculated the correlation matrix for the following four features:
 
-### 3. Spend Prediction
+- `hours_watched_per_week`
+- `hd_hours_per_week`
+- `sports_hours_per_week`
+- `channels_watched`
 
-Used only non-churned subscribers and exactly seven required features. Split the data into 1,508 training rows and 378 testing rows.
+Identified five feature pairs with an absolute correlation greater than 0.90.
 
-Compared Linear Regression, Ridge and Lasso using StandardScaler pipelines. Ridge and Lasso alpha values were selected through five-fold GridSearchCV.
+| Feature Pair | Correlation |
+|---|---:|
+| Hours watched – HD hours | 0.979 |
+| Hours watched – Sports hours | 0.947 |
+| Hours watched – Channels watched | 0.938 |
+| HD hours – Sports hours | 0.927 |
+| HD hours – Channels watched | 0.921 |
+
+The strongest correlation was between total viewing hours and HD viewing hours (0.979). These highly correlated features may contain overlapping information.
+
+### 3. Next-Cycle Spend Prediction
+
+Built a regression model to predict the next-cycle recharge amount using only non-churned subscribers.
+
+Used exactly seven input features:
+
+1. `monthly_recharge_inr`
+2. `tenure_months`
+3. `hours_watched_per_week`
+4. `hd_hours_per_week`
+5. `sports_hours_per_week`
+6. `channels_watched`
+7. `support_calls_90d`
+
+Split the data into training and testing sets using an 80:20 ratio with `random_state=42`.
+
+- Training rows: 1,508
+- Testing rows: 378
+
+Compared three models using StandardScaler pipelines:
+
+- Linear Regression
+- Ridge Regression
+- Lasso Regression
+
+Used five-fold GridSearchCV to select the best alpha values for Ridge and Lasso from the specified alpha grid.
+
+**Regression comparison:**
 
 | Model | Best Alpha | CV R² | Test R² | MAE | RMSE |
 |---|---:|---:|---:|---:|---:|
-| Linear Regression | — | 0.994115 | 0.992995 | 20.157 | 24.701 |
-| Ridge | 0.01 | 0.994115 | 0.992995 | 20.156 | 24.701 |
-| Lasso | 0.1 | 0.994121 | 0.993025 | 20.113 | 24.649 |
+| Linear Regression | Not applicable | 0.994115 | 0.992995 | 20.156735 | 24.701481 |
+| Ridge | 0.01 | 0.994115 | 0.992995 | 20.156357 | 24.701032 |
+| Lasso | 0.1 | 0.994121 | 0.993025 | 20.113494 | 24.648755 |
 
-Lasso removed three redundant features: tenure months, hours watched per week and channels watched.
+Lasso achieved the highest test R² of 0.993025 and the lowest MAE and RMSE among the three models.
+
+**Lasso feature selection:**
+
+Lasso reduced the coefficients of three features to zero:
+
+- `tenure_months`
+- `hours_watched_per_week`
+- `channels_watched`
+
+This shows that Lasso can reduce the influence of less useful or redundant features while keeping the remaining important features.
 
 ### 4. Model Stability
 
-Compared coefficient stability using five 80% training samples.
+Compared coefficient stability using five different 80% training samples.
 
-- Linear Regression population standard deviation: 1.9451
-- Ridge population standard deviation: 0.8955
+Calculated the population standard deviation of the model coefficients.
 
-Ridge showed lower coefficient variation and better stability.
+| Model | Population Standard Deviation |
+|---|---:|
+| Linear Regression | 1.9451 |
+| Ridge | 0.8955 |
 
-### 5. Revenue at Risk
+Ridge showed lower coefficient variation than Linear Regression. This indicates that Ridge produced more stable coefficients across different training samples.
 
-Used the selected Ridge model to estimate next-cycle recharge for the 480 Part B test subscribers. Combined predicted recharge with churn probability to calculate revenue at risk.
+### 5. Revenue at Risk and Retention Prioritization
 
-- Top 15 subscribers identified.
+Used the selected Ridge model to predict next-cycle recharge amounts for the 480 subscribers in the Part B test set.
+
+Combined predicted recharge amounts with churn probabilities to calculate revenue at risk.
+
+**Formula:**
+
+Revenue at Risk = Churn Probability × Predicted Next-Cycle Recharge
+
+Ranked subscribers based on their estimated revenue at risk and identified the top 15 subscribers for retention prioritization.
+
+**Results:**
+
+- Top subscribers identified: 15
 - Total estimated revenue at risk: **₹8,716.53**
-- Actually churned among the top 15: **12 subscribers**.
+- Subscribers who actually churned among the top 15: **12**
+- Churned proportion among the top 15: **80%**
 
-**Evaluation note:** These 480 subscribers belong to a test set whose actual churn outcomes are already known. This is an illustrative prioritization exercise, not a forward-looking evaluation.
+**Evaluation note:** These 480 subscribers belong to a test set whose actual churn outcomes are already known. Therefore, this is an illustrative retention-prioritization exercise, not a forward-looking evaluation using unseen future subscribers.
 
 ### Part C Output Files
 
-- `kmeans_scores.csv`
-- `segment_profile.csv`
-- `segments.csv`
-- `correlation_matrix.csv`
-- `regression_comparison.csv`
-- `lasso_coefficients.csv`
-- `stability_test.csv`
-- `retention_priority.csv`
-- `part_c_summary.json`
+The following files are generated by `src/part_c_segmentation.py`:
 
-## Part D
+- `outputs/kmeans_scores.csv` — Inertia and silhouette scores for different K values.
+- `outputs/segment_profile.csv` — Segment sizes, averages, churn rates and recommended actions.
+- `outputs/segments.csv` — Subscriber IDs, segment IDs and segment names.
+- `outputs/correlation_matrix.csv` — Correlation matrix of selected features.
+- `outputs/regression_comparison.csv` — Regression model performance comparison.
+- `outputs/lasso_coefficients.csv` — Lasso feature coefficients.
+- `outputs/stability_test.csv` — Model coefficient stability results.
+- `outputs/retention_priority.csv` — Top 15 subscribers ranked by revenue at risk.
+- `outputs/part_c_summary.json` — Summary of Part C results.
 
-### Support Copilot: Prompts, Validation, Retrieval and Retention Briefs
+## Part D — LLM-Powered Support Copilot (38 Marks)
 
-Part D combines LLM-based support workflows, structured data validation, Retrieval-Augmented Generation (RAG), and machine-learning-based retention recommendations.
+### 1. LLM Client and API Integration
 
-The main objective is to build a support copilot that can classify customer tickets, extract structured information, answer policy questions, and generate personalized retention briefs.
+Implemented a reusable LLM client in `src/llm_client.py`.
 
-### Step 1: Reliable LLM Client
+The client supports two modes:
 
-A reusable `call_llm()` function was implemented in `src/llm_client.py`.
+- **Mock mode:** Uses the supplied `mock_llm.py` for testing without an external API.
+- **Live mode:** Uses an API endpoint through `requests.post()`.
 
-The function supports:
+The API key and endpoint are read from environment variables. No API keys are stored directly in the source code.
 
-- Request headers and payload handling.
-- HTTP error handling for 400, 401, and 404.
-- Retry handling for HTTP 429 rate limits.
-- Exponential backoff between retries.
-- Response truncation detection using the finish reason.
-- Mock and configurable live API modes.
+The client includes:
+- Retry handling for HTTP 429 rate-limit errors.
+- A maximum of three retries.
+- Exponential retry delay starting at 0.05 seconds.
+- Clear error messages for HTTP 400, 401 and 404.
+- A notice when the generated response reaches the token limit.
 
-The model configured in the client is:
+The tests covered missing authentication, an incorrect endpoint, short responses, conversation memory and rate-limit recovery.
 
-```text
-openai/gpt-4o-mini
-```
+**Test results:**
+- 30 successful requests completed.
+- 3 rate-limited requests recovered successfully.
+- 33 total calls were made during the rate-limit test.
 
-The mock API is used by default. Live mode can be enabled using the `LLM_MODE=live` environment variable and a securely configured API key.
+The memory test confirmed that the model could use previous conversation history to answer a question about information provided earlier.
 
-**Test Results**
+### 2. Support Ticket Classification
 
-| Test | Result |
-|---|---|
-| Successful requests | 30 |
-| Rate limits recovered | 3 |
-| Total mock API calls | 33 |
-| Missing authorization | HTTP 401 handled |
-| Incorrect URL | HTTP 404 handled |
-| Short response | Truncation detected |
-| Memory without conversation history | Passed |
-| Memory with conversation history | Passed |
+Implemented ticket classification using LangChain's `ChatPromptTemplate`, prompt chaining and `StrOutputParser`.
 
-The client successfully recovered from temporary rate limits and handled the tested API errors.
+Three classification approaches were tested:
 
-### Step 2: Ticket Classification
+1. Weak classification
+2. Zero-shot classification
+3. Few-shot classification
 
-Three prompting strategies were tested using 146 readable support tickets.
+The few-shot prompt contains 13 labelled examples to help the model understand the ticket categories.
 
-The classification system uses LangChain components:
+The categories are:
+- Billing
+- Signal
+- Plan change
+- Cancellation
+- Other
 
-- `ChatPromptTemplate`
-- A custom LLM function
-- `StrOutputParser`
+**Classification results:**
 
-The three strategies were weak prompting, zero-shot prompting, and few-shot prompting. The few-shot prompt used 13 examples.
-
-**Classification Results**
-
-| Prompt | Valid Labels | Correct Predictions | Accuracy |
+| Method | Valid Labels | Correct Predictions | Accuracy |
 |---|---:|---:|---:|
-| Weak prompt | 0/146 | 0/146 | 0% |
-| Zero-shot prompt | 146/146 | 123/146 | 84.25% |
-| Few-shot prompt | 146/146 | 142/146 | 97.26% |
+| Weak | 0/146 | 0 | 0% |
+| Zero-shot | 146/146 | 123 | 84.25% |
+| Few-shot | 146/146 | 142 | 97.26% |
 
-Few-shot prompting achieved the highest accuracy.
+The few-shot approach performed best, achieving 97.26% accuracy.
 
-Four tickets were incorrectly classified. These errors mainly involved tickets containing multiple customer intentions, where the model had difficulty identifying the primary issue.
+Four tickets were incorrectly classified:
 
-The final classification results were saved in:
+| Ticket | Expected | Predicted |
+|---|---|---|
+| T0041 | Plan change | Billing |
+| T0094 | Cancellation | Signal |
+| T0110 | Signal | Cancellation |
+| T0136 | Signal | Cancellation |
 
-```text
-outputs/ticket_classification.csv
-```
+These errors occurred because some tickets mentioned more than one issue. A ticket containing multiple intents can be difficult to classify using a single category.
 
-The file contains:
+Few-shot prompting improves accuracy by providing labelled examples. More detailed reasoning can increase token usage and response time, so the implementation uses a concise classification prompt rather than requesting lengthy reasoning for every ticket.
 
-- `ticket_id`
-- `true_category`
-- `zero_shot`
-- `few_shot`
+**Output:** `outputs/ticket_classification.csv`
 
-### Step 3: Validated Ticket Extraction
+### 3. Structured Ticket Extraction
 
-Pydantic was used to extract and validate structured information from support tickets.
+Implemented structured ticket extraction using Pydantic and `PydanticOutputParser`.
 
-The `TicketRecord` schema contains:
+The extracted fields are:
 
-- Subscriber ID (optional).
-- Ticket category.
-- Urgency level from 1 to 5.
-- Refund requirement (Boolean).
-
-The allowed ticket categories are:
-
-- billing
-- signal
-- plan_change
-- cancellation
-- other
-
-A `PydanticOutputParser` was used to validate the LLM response.
-
-If the response failed validation, the system retried the extraction up to two additional times. Validation errors were included in the next prompt to help correct the output.
-
-Tickets that still failed validation were marked for manual review.
-
-**Extraction Results**
-
-| Result | Count |
-|---|---:|
-| Total tickets | 150 |
-| Readable tickets | 146 |
-| Valid first attempt | 118 |
-| Valid after retry | 28 |
-| Manual review | 4 |
-| Rate limits recovered | 23 |
-
-The final extraction results were saved in:
-
-```text
-outputs/ticket_extractions.jsonl
-```
-
-The JSONL file stores the ticket ID, processing status, number of attempts, and validated record.
-
-In a real production system, tickets requiring manual review would be sent to a support employee for verification.
-
-### Step 4: Policy Assistant Using RAG
-
-A Retrieval-Augmented Generation (RAG) system was developed using ChromaDB and the Sentence Transformers embedding model.
-
-Five policy documents were processed:
-
-1. Cancellation policy.
-2. Plan change policy.
-3. Recharge and refund policy.
-4. Retention offers policy.
-5. Technical support policy.
-
-The documents were divided into overlapping, word-safe text chunks.
-
-**RAG Configuration**
-
-| Setting | Value |
+| Field | Description |
 |---|---|
-| Chunk size | 400 characters |
-| Chunk overlap | 60 characters |
-| Embedding model | all-MiniLM-L6-v2 |
-| Vector database | ChromaDB |
-| Distance metric | Cosine distance |
-| Retrieved results | Top 3 chunks |
-| Rejection threshold | 0.32 |
+| ticket_id | Unique ticket identifier |
+| subscriber_id | Subscriber identifier, if available |
+| category | Ticket category |
+| urgency | Urgency score from 1 to 5 |
+| wants_refund | Whether the customer requests a refund |
 
-Each chunk was stored with metadata containing its source policy filename and chunk index.
+Pydantic validates the extracted values and checks the required data types and constraints.
 
-The system retrieves the most relevant policy chunks based on semantic similarity. These retrieved chunks are supplied to the LLM as context for answering customer questions.
-
-If the available policy information is insufficient, the system returns:
-
-```text
-I don't have enough information to answer that.
-```
-
-This helps prevent unsupported policy answers.
-
-### Retrieval Evaluation
-
-The RAG system was evaluated using 16 questions:
-
-- 12 answerable policy questions.
-- 4 questions outside the available policy documents.
-
-**Semantic Retrieval Results**
+**Extraction results:**
 
 | Metric | Result |
 |---|---:|
-| Total questions | 16 |
-| Answerable questions | 12 |
-| Correct top-1 retrievals | 11/12 |
-| Correct top-3 retrievals | 12/12 |
-| Expected facts found | 12/12 |
-| Unanswerable questions | 4 |
+| Total tickets | 150 |
+| Readable tickets | 146 |
+| Valid on first attempt | 118 |
+| Valid after retry | 28 |
+| Manual review | 4 |
+| Recovered rate-limit errors | 23 |
 
-One answerable question did not retrieve the expected policy as the first result. However, the correct policy was available within the top three results.
+There were 32 first-attempt failures:
+- 16 invalid JSON responses, including 12 responses with extra explanatory text and 4 unreadable tickets.
+- 16 schema-validation failures, including 6 invalid urgency values and 10 invalid categories.
 
-**Keyword Baseline**
+The retry process recovered 28 records. Four records remained for manual review.
 
-The keyword-based retrieval baseline achieved 12/12 correct top-1 retrievals for the answerable questions.
+**Output:** `outputs/ticket_extractions.jsonl`
 
-**Rejection Threshold Evaluation**
+### 4. Retrieval-Augmented Generation (RAG)
 
-The rejection threshold was set to 0.32.
+Implemented a policy assistant using ChromaDB and sentence-transformer embeddings.
 
-The lowest answerable similarity score in the policy answer tests was approximately 0.335, while the highest out-of-scope similarity score was approximately 0.327.
+The assistant retrieves relevant policy information before generating an answer. This helps keep responses grounded in the company's policy documents.
 
-This is a narrow separation, so the threshold requires further evaluation with more policy questions.
+**Policy documents used:**
 
-The policy assistant was tested on questions about refunds, cancellation, plan changes, retention offers, and technical support. It also correctly returned fallback responses for questions outside the available policy information.
+1. Cancellation policy
+2. Plan change policy
+3. Recharge and refund policy
+4. Retention offers policy
+5. Technical support policy
 
-Evaluation files:
+**Technical implementation:**
 
-```text
-outputs/rag_eval.csv
-outputs/policy_rag_evaluation.csv
-```
+- Embedding model: `all-MiniLM-L6-v2`
+- Vector database: ChromaDB
+- Distance metric: Cosine similarity
+- Storage: In-memory collection
+- Chunking: Fixed-size character chunks with overlap
+- Retrieval: Top-3 relevant chunks
 
-### Step 5: Retention Brief Generation
+The main configuration uses a chunk size of 400 characters and an overlap of 60 characters.
 
-The final step generates personalized retention recommendations for 15 prioritized subscribers.
+#### Retrieval Evaluation
 
-The main implementation is available in:
+The evaluation used 12 answerable policy questions and 4 out-of-scope questions.
 
-```text
-src/copilot.py
-```
+For the 12 answerable questions, the 400/60 configuration achieved:
 
-The workflow performs the following operations:
+| Metric | Result |
+|---|---:|
+| Semantic Top-1 | 12/12 |
+| Semantic Top-3 | 12/12 |
+| Expected fact found in Top-3 | 12/12 |
+| Keyword Top-1 | 12/12 |
 
-1. Reads subscriber and recharge information from the SQLite database.
-2. Retrieves subscriber tenure and six-month recharge features using SQL.
-3. Uses the shared feature engineering function from Part B.
-4. Loads the saved churn prediction model.
-5. Calculates churn probabilities.
-6. Checks the calculated probabilities against the saved Part B predictions.
-7. Assigns a risk band.
-8. Retrieves the subscriber's segment from the Part C output.
-9. Retrieves relevant retention policy information using RAG.
-10. Generates and validates a structured retention brief using Pydantic.
+All 12 expected policy files were retrieved correctly.
 
-The final brief contains:
+The similarity threshold was set to 0.32. The answerable questions had top similarity scores between 0.334 and 0.637. The four out-of-scope questions had scores between -0.047 and 0.304.
 
-- Subscriber ID.
-- Risk band.
-- Segment.
-- Recommended action.
-- Policy source.
+This allowed the assistant to reject questions that did not have sufficient policy support instead of generating unsupported answers.
 
-The generated briefs are saved in:
+#### Chunk Size Comparison
 
-```text
-outputs/retention_briefs.jsonl
-```
+Two configurations are considered:
 
-### Risk Band Configuration
+| Configuration | Chunk Size | Overlap |
+|---|---:|---:|
+| Main configuration | 400 | 60 |
+| Comparison configuration | 200 | 30 |
 
-The following thresholds are used to classify subscriber churn risk:
+The smaller configuration creates shorter chunks, while the larger configuration preserves more surrounding policy context.
 
-| Risk Band | Probability |
+The 400/60 configuration is used for the main policy assistant. A separate retrieval evaluation is required to report measured accuracy for 200/30; no comparison accuracy is claimed here because a separate completed result has not yet been verified.
+
+**Evaluation outputs:**
+- `outputs/rag_eval.csv`
+- `outputs/policy_rag_evaluation.csv`
+
+### 5. Policy Question Answering
+
+The assistant retrieves relevant policy chunks and uses them to answer customer questions.
+
+It was tested with:
+- Recharge failure and refund questions
+- Cancellation questions
+- Plan change questions
+- Retention offer questions
+- Technical support questions
+- Questions unrelated to company policies
+
+The tests confirmed that policy-related questions received grounded answers and out-of-scope questions were rejected.
+
+The assistant uses retrieved policy information instead of relying only on the language model's general knowledge.
+
+### 6. Retention Co-pilot
+
+Implemented a retention recommendation workflow that combines subscriber information, churn predictions, customer segmentation and policy retrieval.
+
+The workflow follows these steps:
+
+1. Read subscriber and recharge information from the SQLite database.
+2. Generate subscriber features using the shared feature-engineering function.
+3. Load the saved churn prediction model.
+4. Generate churn probabilities.
+5. Compare predictions with the saved test results.
+6. Identify the subscriber's risk band.
+7. Identify the subscriber's customer segment.
+8. Retrieve relevant retention policy information.
+9. Generate a structured retention brief using Pydantic.
+
+#### Risk Classification
+
+| Risk Band | Churn Probability |
 |---|---|
-| High | Greater than or equal to 0.40 |
-| Medium | Greater than or equal to 0.20 and below 0.40 |
+| High | 0.40 or above |
+| Medium | 0.20 to below 0.40 |
 | Low | Below 0.20 |
 
-### Retention Offer Rules
+#### Retention Offer Rules
 
-The retention recommendations follow the supplied retention policy.
+The system applies the following rules:
 
 | Condition | Recommended Action |
 |---|---|
-| High risk and 3 or more failed recharges in six months | Auto-renew setup call and 7-day grace extension |
-| High risk, fewer than 3 failed recharges, and tenure of at least 12 months | 15% loyalty discount on the next three recharges |
-| Other High-risk subscribers | Free add-on pack for 2 months |
-| Medium or Low risk | No retention offer; continue monitoring |
+| High-risk subscriber with at least 3 failed recharges | Auto-renew setup call and 7-day grace extension |
+| Other high-risk subscriber with tenure of at least 12 months | 15% loyalty discount on the next 3 recharges |
+| Other high-risk subscriber | Free add-on pack for 2 months |
+| Medium- or low-risk subscriber | No retention offer; continue monitoring |
 
-The failed-recharge condition takes priority over the tenure-based offer.
+The failed-recharge condition is checked first, so it takes priority over the tenure-based offer.
 
-### Retention Brief Results
+#### Structured Retention Brief
 
-The system processed all 15 prioritized subscribers.
+Each brief contains:
 
-**Risk Band Results**
+- `subscriber_id`
+- `risk_band`
+- `recommended_action`
+- `policy_source`
 
-| Result | Count |
+Pydantic validates the generated briefs to ensure the output follows the required structure.
+
+**Retention brief results:**
+
+| Metric | Result |
 |---|---:|
-| Subscribers processed | 15 |
+| Total subscribers processed | 15 |
 | Valid briefs | 15 |
 | High risk | 14 |
 | Medium risk | 1 |
 | Low risk | 0 |
 
-**Recommended Action Results**
+**Recommended action distribution:**
 
 | Recommended Action | Count |
 |---|---:|
-| Auto-renew setup and 7-day grace extension | 4 |
-| 15% loyalty discount | 4 |
 | Free add-on pack for 2 months | 6 |
+| Auto-renew setup call and 7-day grace extension | 4 |
+| 15% loyalty discount on next 3 recharges | 4 |
 | No retention offer | 1 |
 
-All 15 generated retention briefs passed Pydantic validation.
+All 15 generated retention briefs passed validation.
 
-The system also verified that the calculated churn probabilities matched the saved Part B predictions within the configured tolerance.
+**Output:** `outputs/retention_briefs.jsonl`
 
-## Limitations and Next Steps
+### 7. Part D Files
 
-### Limitations
+| File | Purpose |
+|---|---|
+| `src/llm_client.py` | LLM API client and retry handling |
+| `src/part_d_copilot.py` | Classification, extraction, RAG and retention workflow |
+| `src/copilot.py` | Copilot functionality |
+| `src/feature_engineering.py` | Shared subscriber feature generation |
+| `outputs/ticket_classification.csv` | Ticket classification results |
+| `outputs/ticket_extractions.jsonl` | Structured ticket extraction |
+| `outputs/rag_eval.csv` | RAG retrieval evaluation |
+| `outputs/policy_rag_evaluation.csv` | Policy question-answering evaluation |
+| `outputs/retention_briefs.jsonl` | Validated retention briefs |
 
-1. **Synthetic dataset:** The project uses supplied or generated synthetic data. Real customer behavior may differ.
+### 8. Limitations and Improvements
 
-2. **Limited time period:** Recharge features are calculated using a fixed six-month period and a cutoff date of March 31, 2026.
-
-3. **Mock LLM:** The supplied mock LLM provides deterministic responses for testing. It does not represent the performance of a live language model.
-
-4. **Test-set prioritization:** The retention priority list uses test-set subscribers whose actual churn outcomes are already known. This is suitable for project evaluation but is not a forward-looking production evaluation.
-
-5. **Retrieval threshold:** The rejection threshold has a narrow separation between the lowest answerable and highest out-of-scope similarity scores. More evaluation data is needed.
-
-6. **Risk band assumptions:** The 0.40 and 0.20 risk boundaries are project-defined rules and should be validated using real business data.
-
-7. **Limited policy documents:** The RAG system can only answer questions supported by the five supplied policy documents.
-
-### Next Steps
-
-- Train and evaluate models using real subscriber data.
-- Test additional machine learning algorithms.
-- Improve ticket classification using more examples.
-- Integrate a production LLM through a secure API.
-- Improve RAG retrieval using better chunking and reranking techniques.
-- Evaluate the rejection threshold with a larger question dataset.
-- Build a dashboard to monitor churn and retention performance.
-- Deploy the system as a web application.
-- Monitor model performance and update retention strategies regularly.
-
----
-
-**Project:** Tata Play Retention Co-pilot  
-**Language:** Python  
-**Domain:** Machine Learning, Artificial Intelligence, Customer Analytics and Retention
+- Mock mode is useful for repeatable testing, but live API responses may vary.
+- Ticket classification can make mistakes when a ticket contains multiple customer intents.
+- Unreadable or repeatedly invalid extraction responses require manual review.
+- RAG quality depends on the policy documents, chunk sizes, embeddings and similarity threshold.
+- The current ChromaDB collection uses in-memory storage, so it must be rebuilt when the program starts again.
+- Retention recommendations depend on the accuracy of the churn model and the available subscriber data.
+- The system can be improved by using persistent vector storage, monitoring live model performance and evaluating more customer questions.
